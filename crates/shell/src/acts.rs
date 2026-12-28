@@ -403,6 +403,9 @@ impl App {
                 if let (Some(r), false) = (self.st.update.newer().cloned(), self.st.update.busy()) {
                     self.st.update.stage = Stage::Fetching(0.0);
                     self.dirty |= topic::UPDATE;
+                    if self.panel() == Some(&What::Settings(Page::About)) {
+                        self.open(What::Update, Some(at.monitor), None);
+                    }
                     crate::update::fetch(&self.link, r, self.run.trial);
                 }
             }

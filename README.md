@@ -120,7 +120,12 @@ Replacing a part of the system is only acceptable if it can never leave you with
 Download [smooth.exe](https://github.com/Luyoung0001/smooth/releases/download/windows-latest/smooth.exe) for Windows 11 x64.
 Each push to `main` starts a build. Once the checks pass, the [Windows release](https://github.com/Luyoung0001/smooth/releases/tag/windows-latest)
 shows the commit and provides the executable and its [SHA-256 checksum](https://github.com/Luyoung0001/smooth/releases/download/windows-latest/SHA256SUMS.txt).
-Use the same link for future builds of this fork. The in-app updater still checks [upstream releases](https://github.com/fursonek/smooth/releases/latest).
+Windows builds use the workflow run number as the last part of the version, so each new build has a higher number.
+
+If you are running 0.6.0, quit Smooth and replace `smooth.exe` with the download above once.
+For future updates, open **Settings → About → Check for updates**. When a newer version appears, select **Update now**.
+Smooth downloads the file, checks its size, SHA-256 and version, then restarts. If the new copy fails to start, Smooth tries to restore the previous one.
+You can turn off background checks and still check manually.
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
@@ -164,7 +169,7 @@ else talks to the network only once you switch it on:
 
 | | |
 |---|---|
-| New versions | nothing about you or your computer, to [GitHub](https://github.com/fursonek/smooth/releases) |
+| New versions | nothing about you or your computer, to [GitHub](https://github.com/Luyoung0001/smooth/releases/tag/windows-latest) |
 | Weather | what you type to find your town, then its coordinates, to [Open-Meteo](https://open-meteo.com) |
 | GitHub activity | your public contributions page, once you enter a user name |
 | Calendars | the `.ics` addresses you add |

@@ -4,7 +4,7 @@
 use crate::jobs::{Link, Msg};
 use crate::{guard, win};
 use smooth_core::i18n::tr;
-use smooth_core::release::{self, Memory, Release, LARGEST, REPO};
+use smooth_core::release::{self, Memory, Release, LARGEST, REPO, TAG};
 use smooth_core::store;
 use smooth_platform::util::{sha256, thread};
 use smooth_platform::web;
@@ -17,8 +17,6 @@ use windows::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, CREATE_NO_WIND
 /// What came of looking for a new version.
 pub enum Answer {
     Newest(Release),
-    /// There is no release, or none this program could use.
-    Nothing,
     Silence,
 }
 
@@ -56,15 +54,12 @@ fn gh(args: &[&str]) -> Option<Vec<u8>> {
 pub fn look(link: &Link) {
     let link = link.clone();
     thread("update", move || {
-        let path = format!("repos/{REPO}/releases/latest");
+        let path = format!("repos/{REPO}/releases/tags/{TAG}");
         let text = match web::get(&format!("https://api.github.com/{path}")) {
-            Err(e) if web::missing(&e) => Ok(gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned())),
-            r => r.map(Some),
+            Err(e) if web::missing(&e) => gh(&[&path]).map(|b| String::from_utf8_lossy(&b).into_owned()),
+            r => r.ok(),
         };
-        link.send(Msg::Release(match text {
-            Ok(t) => t.and_then(|t| release::read(&t)).map_or(Answer::Nothing, Answer::Newest),
-            Err(_) => Answer::Silence,
-        }));
+        link.send(Msg::Release(text.and_then(|t| release::read(&t)).map_or(Answer::Silence, Answer::Newest)));
     });
 }
 

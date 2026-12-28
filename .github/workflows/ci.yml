@@ -35,11 +35,29 @@ jobs:
 
   release:
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable --no-self-update && rustup default stable
+      - name: Set the Windows version for this build
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          package='/^\[workspace\.package\]$/,/^\[/'
+          series=$(sed -nE "$package"'s/^version = "([0-9]+\.[0-9]+)\.[0-9]+"$/\1/p' Cargo.toml)
+          [[ "$series" =~ ^[0-9]+\.[0-9]+$ ]]
+          version="$series.$GITHUB_RUN_NUMBER"
+          sed -i "${package}s/^version = .*/version = \"$version\"/" Cargo.toml
+          cargo update --workspace
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - run: cargo build --release --locked -p smooth-shell
-      - run: target\release\smooth.exe --version
+      - name: Verify the version reported to the updater
+        shell: bash
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: test "$(target/release/smooth.exe --version | tr -d '\r')" = "Smooth $VERSION"
       - name: Record the Windows build checksum
         working-directory: target/release
         run: |
@@ -70,6 +88,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: windows-latest
+          VERSION: ${{ needs.release.outputs.version }}
         run: |
           set -euo pipefail
           # A newer push may have finished building before this one.
@@ -78,8 +97,9 @@ jobs:
             echo "main has moved on. Keeping the newer build."
             exit 0
           fi
-          title="Smooth for Windows x64 (${GITHUB_SHA:0:7})"
-          notes="Built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA). Download smooth.exe for Windows 11 x64."
+          title="Smooth $VERSION for Windows x64 (${GITHUB_SHA:0:7})"
+          notes="<!-- smooth-version: $VERSION -->"$'\n'
+          notes+="Built from [${GITHUB_SHA:0:7}]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA). Download smooth.exe for Windows 11 x64."
           if gh release view "$TAG" >/dev/null; then
             gh release upload "$TAG" smooth.exe SHA256SUMS.txt --clobber
             current=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
