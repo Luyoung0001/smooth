@@ -1,7 +1,7 @@
 <p align="center"><img src="docs/images/banner.webp" width="100%" alt="The bar over three wallpapers: its glass takes their colours while the pill shows music, a message and the volume"></p>
 <h1 align="center">Smooth</h1>
 <p align="center">A shell for Windows 11: a floating bar of glass islands, and one pill that grows into whatever you need.</p>
-<p align="center"><a href="https://github.com/fursonek/smooth/releases/latest">Download</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
+<p align="center"><a href="https://github.com/Luyoung0001/smooth/releases/tag/windows-latest">Download for Windows x64</a> · <a href="https://discord.gg/ypYdthMUR6">Discord</a> · <a href="CHANGELOG.md">What is new</a></p>
 
 ![Dark theme: quick settings, home panel and Start above the bar](docs/images/dark.jpg)
 
@@ -112,7 +112,10 @@ Replacing a part of the system is only acceptable if it can never leave you with
 
 ## Getting it
 
-Download `smooth.exe` from the [latest release](https://github.com/fursonek/smooth/releases/latest). It is one file:
+Download [smooth.exe](https://github.com/Luyoung0001/smooth/releases/download/windows-latest/smooth.exe) for Windows 11 x64.
+Each push to `main` starts a build. Once the checks pass, the [Windows release](https://github.com/Luyoung0001/smooth/releases/tag/windows-latest)
+shows the commit and provides the executable and its [SHA-256 checksum](https://github.com/Luyoung0001/smooth/releases/download/windows-latest/SHA256SUMS.txt).
+Use the same link for future builds of this fork. The in-app updater still checks [upstream releases](https://github.com/fursonek/smooth/releases/latest).
 
 ```
 smooth.exe --try        beside the Windows taskbar, no keys taken
