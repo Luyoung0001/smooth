@@ -70,6 +70,7 @@ pub enum Tick {
     Calendars,
     Github,
     Limits,
+    Codex,
     Agents,
     /// Is there a new version?
     Update,
@@ -167,6 +168,9 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
+    codex: Option<usage::Plan>,
+    codex_since: Option<i64>,
+    other_limits: Vec<usage::Plan>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
     /// When T3 Code last wrote something.
@@ -290,6 +294,9 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
+            codex: None,
+            codex_since: None,
+            other_limits: vec![],
             used_up: HashMap::new(),
             agents_at: None,
             hover: None,
@@ -674,7 +681,18 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
+                self.after(Tick::Codex, 0);
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
+            }
+            Tick::Codex => {
+                if self.st.cfg.ai.codex {
+                    jobs::codex_limits(&self.link);
+                    if self.st.cfg.bar.order.contains(&Island::Ai) {
+                        self.after(Tick::Codex, 5000);
+                    }
+                } else {
+                    self.message(Msg::Codex(None, None));
+                }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
                 let now = smooth_platform::agents::root().and_then(|r| smooth_platform::agents::stamp(&r));
@@ -1111,13 +1129,24 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Limits(accounts, found) => {
-                if st.found.codex_since != found.codex_since {
+            Msg::Codex(plan, since) => {
+                if self.codex == plan && self.codex_since == since {
+                    return;
+                }
+                if !st.cfg.ai.codex && (plan.is_some() || since.is_some()) {
+                    return;
+                }
+                if self.codex_since != since {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
                 }
-                if st.accounts != accounts || st.found != found {
-                    (st.accounts, st.found) = (accounts, found);
+                (self.codex, self.codex_since) = (plan, since);
+                self.limits();
+            }
+            Msg::Limits(accounts, found) => {
+                self.other_limits = accounts;
+                if st.found != found {
+                    st.found = found;
                     self.dirty |= topic::LIMITS;
                 }
                 self.limits();
@@ -1962,6 +1991,18 @@ impl App {
     }
     /// Say when a limit is nearly used up, and when it is back.
     fn limits(&mut self) {
+        let mut all = usage::merge(self.codex.iter().chain(&self.other_limits).cloned().collect());
+        // Claude and Codex first, accounts of one service together.
+        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
+        all.sort_by_key(|p| match p.id.as_str() {
+            "claude" => 0,
+            "codex" => 1,
+            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
+        });
+        if self.st.accounts != all {
+            self.st.accounts = all;
+            self.dirty |= topic::LIMITS;
+        }
         let now = util::now();
         let seats = usage::seats(&self.st.cfg.ai, &self.st.accounts);
         let mut news = vec![];
@@ -2160,7 +2201,7 @@ impl App {
         if was.alerts.agents != now.alerts.agents {
             self.after(Tick::Agents, 0);
         }
-        if was.ai != now.ai {
+        if was.ai != now.ai || was.bar.order.contains(&Island::Ai) != now.bar.order.contains(&Island::Ai) {
             self.after(Tick::Limits, 0);
         }
         if now.general.updates && !was.general.updates {

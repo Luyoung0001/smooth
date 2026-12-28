@@ -164,26 +164,20 @@ pub fn claude(json: &str, seen: i64) -> Option<Plan> {
     (!windows.is_empty()).then(|| Plan { id: "claude".into(), name: "Claude".into(), maker: "Claude".into(), windows, seen, spare: 0 })
 }
 
-/// Session files arrive in descending modification order. A later write can be
-/// unrelated to limits, so compare the readings themselves until no newer one can fit.
-pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, read: impl Fn(&T) -> Option<Vec<u8>>) -> Option<Plan> {
-    let mut best: Option<Plan> = None;
-    for (at, file) in files {
-        if signed_in.is_some_and(|t| *at <= t) || best.as_ref().is_some_and(|p| p.seen >= *at) {
-            break;
-        }
-        let Some(bytes) = read(file) else { continue };
-        // File timestamps alone cannot establish which side of a sign-in a reading belongs to.
-        let fallback = if signed_in.is_some() { 0 } else { *at };
-        let Some(plan) = codex(&String::from_utf8_lossy(&bytes), fallback) else { continue };
-        if signed_in.is_some_and(|t| plan.seen <= t) {
-            continue;
-        }
-        if best.as_ref().is_none_or(|p| p.seen < plan.seen) {
-            best = Some(plan);
-        }
-    }
-    best
+/// A session's file time can lag behind its events or reflect an unrelated write.
+/// Only the time of the reading tells us which plan is newer.
+pub fn newest_codex<T>(files: &[(i64, T)], signed_in: Option<i64>, mut read: impl FnMut(&T, i64) -> Option<Plan>) -> Option<Plan> {
+    files
+        .iter()
+        .filter_map(|(at, file)| {
+            if signed_in.is_some_and(|t| *at <= t) {
+                return None;
+            }
+            // A file timestamp alone cannot establish which side of a sign-in a reading belongs to.
+            let plan = read(file, if signed_in.is_some() { 0 } else { *at })?;
+            signed_in.is_none_or(|t| plan.seen > t).then_some(plan)
+        })
+        .max_by_key(|p| p.seen)
 }
 /// The history the Claude app keeps of the limits of the plan. It does not say when they start over, so a limit counts as over once all
 /// of its time has gone by since.
@@ -343,7 +337,7 @@ mod tests {
     fn switching_accounts_waits_for_a_new_reading() {
         let line = r#"{"timestamp":90,"payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":99,"resets_at":700}}}}"#;
         let files = [(130, line), (119, line)];
-        let read = |s: &&str| Some(s.as_bytes().to_vec());
+        let read = |s: &&str, fallback| codex(s, fallback);
         assert_eq!(newest_codex(&files, None, read).unwrap().seen, 90);
         assert_eq!(newest_codex(&files, Some(100), read), None);
         assert_eq!(newest_codex(&files, Some(90), read), None);
@@ -376,8 +370,16 @@ mod tests {
         assert_eq!(p.seen, 60);
         assert_eq!(p.windows, [win(80.0, 90, 18000)]);
         let files = [(120, Some(line.to_string())), (100, None), (80, Some(line.replace("01:00", "01:15"))), (70, None)];
-        let newest = newest_codex(&files, None, |file| Some(file.as_ref()?.as_bytes().to_vec())).unwrap();
+        let newest = newest_codex(&files, None, |file, fallback| codex(file.as_ref()?, fallback)).unwrap();
         assert_eq!((newest.seen, newest.windows[0].resets_at), (75, 105));
+    }
+    #[test]
+    fn a_session_can_have_a_reading_newer_than_its_file_time() {
+        let older = r#"{"timestamp":120,"payload":{"rate_limits":{"primary":{"used_percent":36}}}}"#;
+        let newer = r#"{"timestamp":150,"payload":{"rate_limits":{"primary":{"used_percent":41}}}}"#;
+        let files = [(120, older), (115, newer)];
+        let latest = newest_codex(&files, Some(100), |s, fallback| codex(s, fallback)).unwrap();
+        assert_eq!(latest.seen, 150);
     }
     const T3: &str = r#"{"displayName":"Work","driver":"cursor","instanceId":"cursor_work","enabled":true,"auth":{"x":1},"usageLimits":{"checkedAt":"1970-01-02T00:00:10.500Z","windows":[
         {"id":"a","kind":"monthly","label":"Other Models","usedPercent":100,"resetsAt":"1970-01-03T01:00:00.000Z","windowDurationMins":44640},

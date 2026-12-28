@@ -55,6 +55,7 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
+    Codex(Option<Plan>, Option<i64>),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -380,8 +381,6 @@ fn age(p: &std::path::Path) -> Option<i64> {
 /// What the search for limits came upon.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Found {
-    /// A change to local sign-in state can mean a different account.
-    pub codex_since: Option<i64>,
     /// Accounts T3 Code knows; `None` when it is not on this PC.
     pub t3: Option<usize>,
     /// The Claude app writes its limits down here.
@@ -416,17 +415,12 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             all.extend(std::fs::read_to_string(&f).ok().and_then(|t| usage::claude(&t, age(&f)?)));
             all.extend(app.and_then(claude_app));
         }
-        let home = cfg.codex.then(codex_home).flatten();
-        let codex_since = home.as_ref().and_then(|p| age(&p.join("auth.json")));
-        if let Some(home) = &home {
-            all.extend(codex(home.join("sessions"), codex_since));
-        }
         let files = t3_files();
         let mut t3: Vec<Plan> = files.iter().flatten().filter_map(|f| usage::t3(&std::fs::read_to_string(f).ok()?)).collect();
         // It reads all accounts together, so one that stayed behind was removed there.
         let newest = t3.iter().map(|p| p.seen).max().unwrap_or(0);
         t3.retain(|p| p.seen > newest - 86400);
-        let mut found = Found { codex_since, t3: files.map(|_| t3.len()), claude, own: vec![] };
+        let mut found = Found { t3: files.map(|_| t3.len()), claude, own: vec![] };
         if cfg.t3 {
             all.extend(t3);
         }
@@ -438,18 +432,7 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             found.own.push(own.len());
             all.extend(own);
         }
-        all = usage::merge(all);
-        // Claude and Codex first, accounts of one service together.
-        let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
-        all.sort_by_key(|p| match p.id.as_str() {
-            "claude" => 0,
-            "codex" => 1,
-            _ => 2 + maker.iter().position(|m| *m == p.maker).unwrap_or(0),
-        });
-        // A slow custom source may have kept this worker alive across an account switch.
-        if home.as_ref().and_then(|p| age(&p.join("auth.json"))) == codex_since {
-            link.send(Msg::Limits(all, found));
-        }
+        link.send(Msg::Limits(all, found));
     });
 }
 /// A page, asked for at most every five minutes.
@@ -486,28 +469,68 @@ fn claude_app(f: Dated) -> Option<Plan> {
 fn codex_home() -> Option<PathBuf> {
     std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
 }
+/// A session may be held open for hours without Windows reporting a directory change.
+pub fn codex_limits(link: &Link) {
+    let link = link.clone();
+    thread("codex", move || {
+        // A slow disk should not queue more scans while this one is still running.
+        static SCAN: Mutex<()> = Mutex::new(());
+        let Ok(_scan) = SCAN.try_lock() else { return };
+        let home = codex_home();
+        let signed_in = || home.as_ref().and_then(|p| age(&p.join("auth.json")));
+        let since = signed_in();
+        let plan = home.as_ref().and_then(|p| codex(p.join("sessions"), since));
+        if signed_in() == since {
+            link.send(Msg::Codex(plan, since));
+        }
+    });
+}
 fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+    use std::collections::HashMap;
+    use std::fs::{read_dir, DirEntry};
     use std::io::{Read, Seek, SeekFrom};
-    // Year, month, day: the newest folders are the last ones by name.
-    let newest = |p: &PathBuf| {
-        let mut v: Vec<PathBuf> = std::fs::read_dir(p).into_iter().flatten().flatten().map(|e| e.path()).collect();
-        v.sort();
-        v.reverse();
-        v
-    };
-    let days = newest(&root).into_iter().take(2).flat_map(|y| newest(&y).into_iter().take(2)).flat_map(|m| newest(&m).into_iter().take(4));
-    let mut files: Vec<_> = days.take(6).flat_map(|d| newest(&d)).filter_map(|f| Some((age(&f)?, f))).collect();
-    files.sort_by_key(|f| std::cmp::Reverse(f.0));
-    files.truncate(5);
-    usage::newest_codex(&files, since, |f| {
-        // The limits are repeated all the time, so the end of the file is enough.
-        let mut f = std::fs::File::open(f).ok()?;
-        let len = f.metadata().ok()?.len();
-        f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
-        let mut b = vec![];
-        f.read_to_end(&mut b).ok()?;
-        Some(b)
-    })
+    use std::time::{SystemTime, UNIX_EPOCH};
+    // A resumed session stays under the year/month/day when it was created.
+    fn dirs(p: PathBuf) -> impl Iterator<Item = PathBuf> {
+        read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path())
+    }
+    type Stamp = (SystemTime, u64, PathBuf);
+    fn session(e: DirEntry) -> Option<(i64, Stamp)> {
+        let path = e.path();
+        if path.extension()? != "jsonl" || !e.file_type().ok()?.is_file() {
+            return None;
+        }
+        // Directory entries can report the previous size until the writer closes the file.
+        let meta = path.metadata().ok()?;
+        let at = meta.modified().ok()?;
+        Some((at.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64, (at, meta.len(), path)))
+    }
+    // Keep only parsed limits, never the session text. Forget removed files on each pass.
+    type Cache = (Option<i64>, HashMap<Stamp, Option<Plan>>);
+    static KEPT: Mutex<Option<Cache>> = Mutex::new(None);
+    let mut kept = KEPT.lock().unwrap();
+    let mut old = kept.take().filter(|k| k.0 == since).map(|k| k.1).unwrap_or_default();
+    let mut next = HashMap::new();
+    let days = dirs(root).flat_map(dirs).flat_map(dirs);
+    let mut files: Vec<_> = days.filter_map(|d| read_dir(d).ok()).flatten().flatten().filter_map(session).collect();
+    files.sort_unstable();
+    let best = usage::newest_codex(&files, since, |key, fallback| {
+        let plan = match old.remove(key) {
+            Some(p) => p,
+            None => {
+                let mut f = std::fs::File::open(&key.2).ok()?;
+                let len = f.metadata().ok()?.len();
+                f.seek(SeekFrom::Start(len.saturating_sub(512 << 10))).ok()?;
+                let mut b = vec![];
+                f.read_to_end(&mut b).ok()?;
+                usage::codex(&String::from_utf8_lossy(&b), fallback)
+            }
+        };
+        next.insert(key.clone(), plan.clone());
+        plan
+    });
+    *kept = Some((since, next));
+    best
 }
 
 /// `screens`: the ones that need a blurred picture, as id, x, y, width, height.
@@ -536,4 +559,47 @@ pub fn choose_icon(link: &Link, id: String) {
             link.send(Msg::ChosenIcon(id, p));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    #[test]
+    fn resumed_codex_sessions_keep_their_original_directory() {
+        use std::io::Write;
+        let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = std::env::temp_dir().join(format!("smooth-codex-{stamp}"));
+        let write = |name: &str, at, text: &str| {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            fs::File::options().write(true).open(path).unwrap().set_modified(UNIX_EPOCH + Duration::from_secs(at)).unwrap();
+        };
+        for day in 20..=27 {
+            write(&format!("2026/12/{day}/old.jsonl"), 200, r#"{"timestamp":180,"payload":{"rate_limits":{"primary":{"used_percent":41}}}}"#);
+        }
+        write("2026/12/18/live.jsonl", 310, r#"{"timestamp":300,"payload":{"rate_limits":{"primary":{"used_percent":2}}}}"#);
+        let latest = || codex(root.clone(), Some(100)).map(|p| p.seen);
+        let resumed = latest();
+        for i in 0..6 {
+            write(&format!("2026/12/28/{i}.jsonl"), 400, r#"{"type":"event_msg","payload":{"type":"task_started"}}"#);
+        }
+        let busy = latest();
+        let mut live = fs::OpenOptions::new().append(true).open(root.join("2026/12/18/live.jsonl")).unwrap();
+        let first = r#"{"timestamp":500,"payload":{"rate_limits":{"primary":{"used_percent":3}}}}"#;
+        writeln!(live, "\n{first}").unwrap();
+        let updated = latest();
+        let second = r#"{"timestamp":520,"payload":{"rate_limits":{"primary":{"used_percent":4}}}}"#;
+        writeln!(live, "{second}").unwrap();
+        let again = latest();
+        drop(live);
+        let switched = codex(root.clone(), Some(550));
+        fs::remove_dir_all(root).unwrap();
+        assert_eq!((resumed, busy, updated), (Some(300), Some(300), Some(500)));
+        assert_eq!(again, Some(520));
+        assert!(switched.is_none());
+    }
 }
