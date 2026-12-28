@@ -166,7 +166,8 @@ pub fn ai_tip(st: &State) -> Option<String> {
         let prefix = if day == st.today() { String::new() } else { format!("{} ", day.key()) };
         format!("{prefix}{:02}:{:02}:{:02}", minutes(t) / 60, minutes(t) % 60, t.rem_euclid(60))
     };
-    Some(format!("Codex  ·  Checked {}  ·  Recorded {}", time(check.checked), time(check.seen)))
+    let source = if check.from_wsl { "WSL" } else { "Windows" };
+    Some(format!("Codex ({source})  ·  Checked {}  ·  Recorded {}", time(check.checked), time(check.seen)))
 }
 
 pub fn percent(v: f32) -> String {
@@ -834,14 +835,17 @@ mod tests {
         let seen = 1_700_000_000;
         st.accounts.push(smooth_core::usage::codex(sample, seen).unwrap());
         assert!(ai_tip(&st).is_none());
-        st.codex_check = Some(CodexCheck { checked: seen + 120, seen });
+        st.codex_check = Some(CodexCheck { checked: seen + 120, seen, from_wsl: false });
         let first = ai_tip(&st).unwrap();
-        st.codex_check = Some(CodexCheck { checked: seen + 125, seen });
+        st.codex_check = Some(CodexCheck { checked: seen + 125, seen, from_wsl: false });
         let second = ai_tip(&st).unwrap();
         assert_ne!(first, second);
         assert_eq!(first.split_once("Recorded ").unwrap().1, second.split_once("Recorded ").unwrap().1);
         st.cfg.ai.detail = Detail::Names;
         assert_eq!(ai_tip(&st), Some(second));
+        assert!(first.contains("Windows"));
+        st.codex_check.as_mut().unwrap().from_wsl = true;
+        assert!(ai_tip(&st).unwrap().contains("WSL"));
         st.cfg.ai.codex = false;
         assert!(ai_tip(&st).is_none());
         st.cfg.ai.codex = true;

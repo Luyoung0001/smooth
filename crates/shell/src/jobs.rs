@@ -55,7 +55,7 @@ pub enum Msg {
     Towns(Vec<Town>),
     Events(Vec<Event>),
     Github(Vec<(Date, u8, u32)>),
-    Codex(Option<Plan>, Option<i64>),
+    Codex(CodexScan),
     Limits(Vec<Plan>, Found),
     Release(crate::update::Answer),
     /// How much of the new version is here, 0–1.
@@ -433,6 +433,10 @@ pub fn limits(link: &Link, cfg: &smooth_core::config::Ai) {
             found.own.push(own.len());
             all.extend(own);
         }
+        // When following the two local sessions, keep a third provider from replacing their reading.
+        if cfg.codex && cfg.wsl_directory().is_some() {
+            all.retain(|p| p.id != "codex");
+        }
         link.send(Msg::Limits(all, found));
     });
 }
@@ -467,35 +471,57 @@ fn claude_app(f: Dated) -> Option<Plan> {
     }
     usage::claude_app(&kept.as_ref()?.1, os::util::now())
 }
-fn codex_home() -> Option<PathBuf> {
-    std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")))
+#[derive(Default, PartialEq)]
+pub struct CodexScan {
+    pub plan: Option<Plan>,
+    pub signed_in: [Option<i64>; 2],
+    pub from_wsl: bool,
 }
+
+type Stamp = (std::time::SystemTime, u64, PathBuf);
+type CodexCache = Option<(Option<i64>, std::collections::HashMap<Stamp, Option<Plan>>)>;
+
 /// A session may be held open for hours without Windows reporting a directory change.
-pub fn codex_limits(link: &Link) {
+pub fn codex_limits(link: &Link, wsl: Option<&str>) {
     let link = link.clone();
+    let windows = std::env::var_os("CODEX_HOME").filter(|p| !p.is_empty()).map(PathBuf::from).or_else(|| Some(PathBuf::from(std::env::var_os("USERPROFILE")?).join(".codex")));
+    let wsl = wsl.map(PathBuf::from).filter(|p| p.is_absolute());
     thread("codex", move || {
-        // A slow disk should not queue more scans while this one is still running.
-        static SCAN: Mutex<()> = Mutex::new(());
-        let Ok(_scan) = SCAN.try_lock() else { return };
-        let home = codex_home();
-        let signed_in = || home.as_ref().and_then(|p| age(&p.join("auth.json")));
-        let since = signed_in();
-        let plan = home.as_ref().and_then(|p| codex(p.join("sessions"), since));
-        if signed_in() == since {
-            link.send(Msg::Codex(plan, since));
-        }
+        // One scan and one heartbeat per cycle, with a separate cache for each sign-in.
+        static SCAN: Mutex<[CodexCache; 2]> = Mutex::new([None, None]);
+        let Ok(mut caches) = SCAN.try_lock() else { return };
+        link.send(Msg::Codex(scan_codex([windows, wsl], &mut caches)));
     });
 }
-fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
+
+fn scan_codex(homes: [Option<PathBuf>; 2], caches: &mut [CodexCache; 2]) -> CodexScan {
+    let mut scan = CodexScan::default();
+    for (i, home) in homes.into_iter().enumerate() {
+        let Some(home) = home else { continue };
+        let signed_in = || age(&home.join("auth.json"));
+        let since = signed_in();
+        let plan = codex(home.join("sessions"), since, &mut caches[i]);
+        scan.signed_in[i] = since;
+        if let Some(p) = plan {
+            // Compare samples, not file timestamps. Equal timestamps prefer Windows.
+            if signed_in() == since && scan.plan.as_ref().is_none_or(|old| p.seen > old.seen) {
+                scan.plan = Some(p);
+                scan.from_wsl = i == 1;
+            }
+        }
+    }
+    scan
+}
+
+fn codex(root: PathBuf, since: Option<i64>, kept: &mut CodexCache) -> Option<Plan> {
     use std::collections::HashMap;
     use std::fs::{read_dir, DirEntry};
     use std::io::{Read, Seek, SeekFrom};
-    use std::time::{SystemTime, UNIX_EPOCH};
+    use std::time::UNIX_EPOCH;
     // A resumed session stays under the year/month/day when it was created.
     fn dirs(p: PathBuf) -> impl Iterator<Item = PathBuf> {
         read_dir(p).into_iter().flatten().flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path())
     }
-    type Stamp = (SystemTime, u64, PathBuf);
     fn session(e: DirEntry) -> Option<(i64, Stamp)> {
         let path = e.path();
         if path.extension()? != "jsonl" || !e.file_type().ok()?.is_file() {
@@ -507,9 +533,6 @@ fn codex(root: PathBuf, since: Option<i64>) -> Option<Plan> {
         Some((at.duration_since(UNIX_EPOCH).ok()?.as_secs() as i64, (at, meta.len(), path)))
     }
     // Keep only parsed limits, never the session text. Forget removed files on each pass.
-    type Cache = (Option<i64>, HashMap<Stamp, Option<Plan>>);
-    static KEPT: Mutex<Option<Cache>> = Mutex::new(None);
-    let mut kept = KEPT.lock().unwrap();
     let mut old = kept.take().filter(|k| k.0 == since).map(|k| k.1).unwrap_or_default();
     let mut next = HashMap::new();
     let days = dirs(root).flat_map(dirs).flat_map(dirs);
@@ -569,6 +592,36 @@ mod tests {
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
+    fn windows_and_wsl_choose_one_freshest_sample_and_can_switch_back() {
+        let root = std::env::temp_dir().join(format!("smooth-two-homes-{}", std::process::id()));
+        let homes = [root.join("windows"), root.join("wsl")];
+        let write = |i: usize, at: u64, used: u32| {
+            let file = homes[i].join("sessions/2026/12/28/test.jsonl");
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let event = serde_json::json!({"timestamp":at, "rate_limits":{"primary":{"used_percent":used}}});
+            fs::write(file, event.to_string()).unwrap();
+        };
+        let mut caches = [None, None];
+        let mut read = || {
+            let scan = scan_codex(homes.clone().map(Some), &mut caches);
+            scan.plan.map(|p| (scan.from_wsl, p.seen, p.windows[0].used))
+        };
+        assert_eq!(read(), None);
+        write(1, 210, 7);
+        assert_eq!(read(), Some((true, 210, 7.0)));
+        write(0, 200, 45);
+        assert_eq!(read(), Some((true, 210, 7.0)));
+        write(0, 220, 8);
+        assert_eq!(read(), Some((false, 220, 8.0)));
+        write(1, 230, 10);
+        assert_eq!(read(), Some((true, 230, 10.0)));
+        fs::write(homes[1].join("auth.json"), "").unwrap();
+        assert_eq!(read(), Some((false, 220, 8.0)));
+        fs::remove_dir_all(&homes[1]).unwrap();
+        assert_eq!(read(), Some((false, 220, 8.0)));
+        fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
     fn resumed_codex_sessions_keep_their_original_directory() {
         use std::io::Write;
         let stamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
@@ -583,7 +636,8 @@ mod tests {
             write(&format!("2026/12/{day}/old.jsonl"), 200, r#"{"timestamp":180,"payload":{"rate_limits":{"primary":{"used_percent":41}}}}"#);
         }
         write("2026/12/18/live.jsonl", 310, r#"{"timestamp":300,"payload":{"rate_limits":{"primary":{"used_percent":2}}}}"#);
-        let latest = || codex(root.clone(), Some(100)).map(|p| p.seen);
+        let mut cache = None;
+        let mut latest = || codex(root.clone(), Some(100), &mut cache).map(|p| p.seen);
         let resumed = latest();
         for i in 0..6 {
             write(&format!("2026/12/28/{i}.jsonl"), 400, r#"{"type":"event_msg","payload":{"type":"task_started"}}"#);
@@ -597,7 +651,7 @@ mod tests {
         writeln!(live, "{second}").unwrap();
         let again = latest();
         drop(live);
-        let switched = codex(root.clone(), Some(550));
+        let switched = codex(root.clone(), Some(550), &mut cache);
         fs::remove_dir_all(root).unwrap();
         assert_eq!((resumed, busy, updated), (Some(300), Some(300), Some(500)));
         assert_eq!(again, Some(520));

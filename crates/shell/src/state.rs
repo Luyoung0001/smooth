@@ -286,6 +286,7 @@ pub enum To {
 /// The local scan and the quota sample it found can be hours apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CodexCheck {
+    pub from_wsl: bool,
     pub checked: i64,
     pub seen: i64,
 }

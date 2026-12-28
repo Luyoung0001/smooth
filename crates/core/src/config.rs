@@ -292,6 +292,9 @@ pub struct Ai {
     /// Read what the Claude app and Claude Code tell.
     pub claude: bool,
     pub codex: bool,
+    /// Optional second Codex directory for the same account in WSL.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub codex_wsl_home: String,
     /// Files and https addresses with numbers of one's own.
     pub sources: Vec<String>,
     pub number: Number,
@@ -392,10 +395,26 @@ impl Default for Feeds {
 
 impl Default for Ai {
     fn default() -> Self {
-        Self { t3: true, claude: true, codex: true, sources: vec![], number: Number::Fullest, count: Count::Left, detail: Detail::Rings, warn: true, accounts: BTreeMap::new() }
+        Self {
+            t3: true,
+            claude: true,
+            codex: true,
+            codex_wsl_home: String::new(),
+            sources: vec![],
+            number: Number::Fullest,
+            count: Count::Left,
+            detail: Detail::Rings,
+            warn: true,
+            accounts: BTreeMap::new(),
+        }
     }
 }
 impl Ai {
+    pub fn wsl_directory(&self) -> Option<&str> {
+        let path = self.codex_wsl_home.trim();
+        (!path.is_empty()).then_some(path)
+    }
+
     /// What to show for a limit of which this share, 0–1, is used.
     pub fn shown(&self, used: f32) -> f32 {
         match self.count {
@@ -537,6 +556,15 @@ mod tests {
             assert_eq!(c.bar.order.iter().filter(|i| **i == must).count(), 1);
         }
         assert_eq!(Config::parse("not toml ["), Config::default());
+    }
+    #[test]
+    fn codex_wsl_home_is_optional_and_preserves_wsl_paths() {
+        let home = r"\\wsl.localhost\Ubuntu\home\demo\.codex";
+        let c = Config::parse(&format!("[ai]\ncodex_wsl_home = '{home}'"));
+        assert_eq!(c.ai.wsl_directory(), Some(home));
+        assert_eq!(Config::parse(&toml::to_string_pretty(&c).unwrap()).ai, c.ai);
+        assert_eq!(Config::parse("[ai]\ncodex_wsl_home = '   '").ai.wsl_directory(), None);
+        assert_eq!(Config::default().ai.wsl_directory(), None);
     }
     #[test]
     fn limits_count_down_unless_told_otherwise() {

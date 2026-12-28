@@ -182,6 +182,26 @@ your computer and from the status line of Claude Code, which you can connect and
 signs in anywhere for them. The pictures of people in notifications come from the list of notifications Windows keeps, which
 is only read while the home panel, the pill or login codes need it.
 
+## Codex in WSL
+
+Smooth normally reads Codex sessions under the Windows `CODEX_HOME` or `%USERPROFILE%\.codex`.
+If you use the same Codex account in Windows and WSL, add a line to the existing `[ai]` section in `%LOCALAPPDATA%\Smooth\config.toml`.
+Use the Windows path to your Linux Codex directory, including the distribution and username.
+
+```toml
+codex_wsl_home = '\\wsl.localhost\Ubuntu\home\demo\.codex'
+```
+
+Restart Smooth and look for **Windows + WSL** under **Settings → AI limits → Codex**. Accessing the directory may start WSL.
+Smooth compares the timestamps recorded by Codex and shows the newest reading from either directory.
+It never adds the percentages together. If only one directory has data, Smooth uses that reading.
+Use this option only for the same account because Smooth does not verify account identities.
+Remove the line and restart Smooth to return to the Windows default.
+
+With numbers on the bar, the green waveform pulses after each successful check, normally every five seconds.
+Hover over the percentage to see which source supplied the reading, when Smooth checked the files and when Codex recorded the quota.
+The recorded time advances only when Codex writes a new sample.
+
 ## Limits from anywhere
 
 *Settings → AI limits → Something else* takes the path of a JSON file or an `https://` address. Whatever can write this

@@ -168,8 +168,7 @@ pub struct App {
     pub unsaved: Unsaved,
     lister: wins::Lister,
     walls: HashMap<isize, Rc<Bitmap>>,
-    codex: Option<usage::Plan>,
-    codex_since: Option<i64>,
+    codex: jobs::CodexScan,
     other_limits: Vec<usage::Plan>,
     /// How full each limit was at the last look: account, limit, length.
     used_up: HashMap<(String, String, i64), f32>,
@@ -294,8 +293,7 @@ impl App {
             unsaved: Unsaved::default(),
             lister: wins::Lister::default(),
             walls: HashMap::new(),
-            codex: None,
-            codex_since: None,
+            codex: Default::default(),
             other_limits: vec![],
             used_up: HashMap::new(),
             agents_at: None,
@@ -699,12 +697,12 @@ impl App {
             }
             Tick::Codex => {
                 if self.st.cfg.ai.codex {
-                    jobs::codex_limits(&self.link);
+                    jobs::codex_limits(&self.link, self.st.cfg.ai.wsl_directory());
                     if self.st.cfg.bar.order.contains(&Island::Ai) {
                         self.after(Tick::Codex, 5000);
                     }
                 } else {
-                    self.message(Msg::Codex(None, None));
+                    self.message(Msg::Codex(Default::default()));
                 }
             }
             Tick::Agents if self.st.cfg.alerts.agents != Agents::Off => {
@@ -1142,23 +1140,23 @@ impl App {
                 st.github = v;
                 self.dirty |= topic::GITHUB;
             }
-            Msg::Codex(plan, since) => {
-                if !st.cfg.ai.codex && (plan.is_some() || since.is_some()) {
+            Msg::Codex(scan) => {
+                if !st.cfg.ai.codex && scan != jobs::CodexScan::default() {
                     return;
                 }
-                let check = plan.as_ref().map(|p| CodexCheck { checked: util::now(), seen: p.seen });
+                let check = scan.plan.as_ref().map(|p| CodexCheck { checked: util::now(), seen: p.seen, from_wsl: scan.from_wsl });
                 if st.codex_check != check {
                     st.codex_check = check;
                     self.dirty |= topic::LIMITS;
                 }
-                if self.codex == plan && self.codex_since == since {
+                if self.codex == scan {
                     return;
                 }
-                if self.codex_since != since {
+                if self.codex.signed_in != scan.signed_in {
                     // A new account's lower usage is not a reset of the previous plan.
                     self.used_up.retain(|(id, _, _), _| id != "codex");
                 }
-                (self.codex, self.codex_since) = (plan, since);
+                self.codex = scan;
                 self.limits();
             }
             Msg::Limits(accounts, found) => {
@@ -2009,7 +2007,7 @@ impl App {
     }
     /// Say when a limit is nearly used up, and when it is back.
     fn limits(&mut self) {
-        let mut all = usage::merge(self.codex.iter().chain(&self.other_limits).cloned().collect());
+        let mut all = usage::merge(self.codex.plan.iter().chain(&self.other_limits).cloned().collect());
         // Claude and Codex first, accounts of one service together.
         let maker: Vec<String> = all.iter().map(|p| p.maker.clone()).collect();
         all.sort_by_key(|p| match p.id.as_str() {
