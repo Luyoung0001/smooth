@@ -64,7 +64,7 @@ impl Backdrop {
 pub fn reflection(w: u32, h: u32, radius: f32, scale: f32) -> Vec<u8> {
     let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
     let mut out = vec![0; (w * h * 4) as usize];
-    for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
+    for (i, pixel) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
         let x = (i as u32 % w) as f32 + 0.5 - cx;
         let y = (i as u32 / w) as f32 + 0.5 - cy;
         let nx = (x.abs() - cx + radius).max(0.0) * x.signum();
@@ -80,7 +80,7 @@ pub fn reflection(w: u32, h: u32, radius: f32, scale: f32) -> Vec<u8> {
         let inner = (0.07 + 0.14 * shine) * (-0.28 * (depth - 2.4).powi(2)).exp();
         let strength = glint - inner + 0.12 * shine * (-0.19 * (depth - 4.5).powi(2)).exp();
         let a = (strength.abs().min(1.0) * 255.0).round() as u8;
-        pixel.copy_from_slice(&if strength > 0.0 { [a, a, a, a] } else { [0, 0, 0, a] });
+        *pixel = if strength > 0.0 { [a, a, a, a] } else { [0, 0, 0, a] };
     }
     out
 }
@@ -594,7 +594,7 @@ mod tests {
             assert_eq!(alpha(0, 0), 0);
             assert_eq!(alpha(r, r), 0);
             assert!(alpha(r, 0) > alpha(r, n - 1));
-            assert!(pixels.chunks_exact(4).all(|p| p[..3].iter().all(|&c| c <= p[3])));
+            assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[..3].iter().all(|&c| c <= p[3])));
         }
     }
 }
