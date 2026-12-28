@@ -491,7 +491,7 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Heartbeat(..)) { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -503,7 +503,12 @@ impl Page {
                     if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
-                    if fresh && !first {
+                    if let Drawn::Heartbeat(_, checked) = s.draw {
+                        let new = !matches!(live.sprite.draw, Drawn::Heartbeat(_, prev) if prev == checked);
+                        if !cx.motion.reduced && (new || fresh && checked == smooth_platform::util::now()) {
+                            play::heartbeat(&l.visual.cast()?)?;
+                        }
+                    } else if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }

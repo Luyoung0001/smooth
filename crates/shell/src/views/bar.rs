@@ -77,7 +77,7 @@ pub fn draw(ui: &mut Ui, i: Island) {
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
-            Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
+            Island::Ai => ai_tip(st),
             Island::ShowDesktop => Some(s.label.clone()),
             _ => None,
         };
@@ -148,6 +148,25 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
 fn on_bar(st: &State) -> impl Iterator<Item = (&smooth_core::usage::Plan, smooth_core::usage::Window)> {
     let seats = smooth_core::usage::seats(&st.cfg.ai, &st.accounts);
     st.accounts.iter().zip(seats).filter(|x| x.1 == smooth_core::config::Seat::Bar).filter_map(|(p, _)| Some((p, p.main(st.cfg.ai.number, utc(st))?)))
+}
+
+// A newer sample from another provider can win when accounts are merged.
+fn codex_check(st: &State, p: &smooth_core::usage::Plan) -> Option<CodexCheck> {
+    st.codex_check.filter(|c| st.cfg.ai.codex && p.id == "codex" && p.seen == c.seen)
+}
+
+pub fn ai_tip(st: &State) -> Option<String> {
+    if st.cfg.ai.detail == Detail::Rings {
+        return Some(detail(st, Island::Ai));
+    }
+    let check = on_bar(st).find_map(|(p, _)| codex_check(st, p))?;
+    let time = |utc| {
+        let t = smooth_platform::util::to_local(utc);
+        let day = Date::of(t);
+        let prefix = if day == st.today() { String::new() } else { format!("{} ", day.key()) };
+        format!("{prefix}{:02}:{:02}:{:02}", minutes(t) / 60, minutes(t) % 60, t.rem_euclid(60))
+    };
+    Some(format!("Codex  ·  Checked {}  ·  Recorded {}", time(check.checked), time(check.seen)))
 }
 
 pub fn percent(v: f32) -> String {
@@ -427,6 +446,12 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                     f.gap(5.0);
                 }
                 f.sized(&percent(shown), "88%", 13.0, 600, c.text);
+                if let Some(check) = codex_check(st, p) {
+                    f.gap(5.0);
+                    f.add(24.0, |ui, r| {
+                        ui.out.sprites.push(Sprite { key: "codex-pulse".into(), r: r.center(24.0, 15.0), draw: Drawn::Heartbeat(c.good, check.checked), magnify: false });
+                    });
+                }
             }
             if !any {
                 f.icon(g::BOLT, 14.0, c.dim);
@@ -799,6 +824,34 @@ pub fn code(ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn repeated_checks_keep_the_recorded_time_and_follow_the_displayed_source() {
+        use super::*;
+        let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
+        let mut st = State::new(Default::default(), look);
+        st.cfg.ai.detail = Detail::Numbers;
+        let sample = r#"{"rate_limits":{"primary":{"used_percent":7}}}"#;
+        let seen = 1_700_000_000;
+        st.accounts.push(smooth_core::usage::codex(sample, seen).unwrap());
+        assert!(ai_tip(&st).is_none());
+        st.codex_check = Some(CodexCheck { checked: seen + 120, seen });
+        let first = ai_tip(&st).unwrap();
+        st.codex_check = Some(CodexCheck { checked: seen + 125, seen });
+        let second = ai_tip(&st).unwrap();
+        assert_ne!(first, second);
+        assert_eq!(first.split_once("Recorded ").unwrap().1, second.split_once("Recorded ").unwrap().1);
+        st.cfg.ai.detail = Detail::Names;
+        assert_eq!(ai_tip(&st), Some(second));
+        st.cfg.ai.codex = false;
+        assert!(ai_tip(&st).is_none());
+        st.cfg.ai.codex = true;
+        st.accounts[0].seen += 1;
+        assert!(ai_tip(&st).is_none());
+        st.accounts[0].seen = seen;
+        st.accounts[0].id = "claude".into();
+        assert!(ai_tip(&st).is_none());
+    }
+
     #[test]
     fn processor_details_only_show_available_counters() {
         use super::*;

@@ -453,6 +453,15 @@ impl App {
     }
 
     fn refresh(&mut self, dirty: u32) {
+        // Keep the timestamps current even if the pointer hasn't moved.
+        if dirty & topic::LIMITS != 0 && matches!(self.hover, Some((_, Slot::Bar(Island::Ai), _))) {
+            if let Some(tip) = &mut self.shown.tip {
+                match crate::views::bar::ai_tip(&self.st) {
+                    Some(text) => tip.what = What::Tip(text),
+                    None => self.shown.tip = None,
+                }
+            }
+        }
         let mut failed = false;
         for s in &mut self.screens {
             failed |= s.refresh(&self.st, self.motion, &self.shown, dirty).is_err();
@@ -682,7 +691,10 @@ impl App {
             }
             Tick::Limits => {
                 jobs::limits(&self.link, &self.st.cfg.ai);
-                self.after(Tick::Codex, 0);
+                // Opening the panel or refreshing other providers must not restart the five-second cycle.
+                if !self.waiting(Tick::Codex) || !self.st.cfg.ai.codex {
+                    self.after(Tick::Codex, 0);
+                }
                 self.after(Tick::Limits, if self.st.cfg.bar.order.contains(&Island::Ai) { 60_000 } else { 600_000 });
             }
             Tick::Codex => {
@@ -1131,10 +1143,15 @@ impl App {
                 self.dirty |= topic::GITHUB;
             }
             Msg::Codex(plan, since) => {
-                if self.codex == plan && self.codex_since == since {
+                if !st.cfg.ai.codex && (plan.is_some() || since.is_some()) {
                     return;
                 }
-                if !st.cfg.ai.codex && (plan.is_some() || since.is_some()) {
+                let check = plan.as_ref().map(|p| CodexCheck { checked: util::now(), seen: p.seen });
+                if st.codex_check != check {
+                    st.codex_check = check;
+                    self.dirty |= topic::LIMITS;
+                }
+                if self.codex == plan && self.codex_since == since {
                     return;
                 }
                 if self.codex_since != since {

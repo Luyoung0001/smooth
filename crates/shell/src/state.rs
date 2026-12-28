@@ -283,6 +283,13 @@ pub enum To {
     Update,
 }
 
+/// The local scan and the quota sample it found can be hours apart.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CodexCheck {
+    pub checked: i64,
+    pub seen: i64,
+}
+
 /// What is known about new versions.
 #[derive(Clone, Debug, Default)]
 pub struct Update {
@@ -406,6 +413,7 @@ pub struct State {
     pub stash: Stash,
     pub screen: ScreenTime,
     pub accounts: Vec<Plan>,
+    pub codex_check: Option<CodexCheck>,
     pub found: crate::jobs::Found,
     pub github: Vec<(Date, u8, u32)>,
     pub update: Update,
@@ -491,6 +499,7 @@ impl State {
             stash: Default::default(),
             screen: Default::default(),
             accounts: vec![],
+            codex_check: None,
             found: Default::default(),
             github: vec![],
             update: Update::default(),

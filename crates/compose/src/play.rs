@@ -81,6 +81,17 @@ pub fn hop(v: &Visual, up: f32, time: Duration) -> Result<()> {
     move_through(h!("Scale.X"), &[(0.08, 1.08, &fall), (0.24, 0.95, &rise), (0.60, 0.98, &fall), (0.70, 1.10, &rise), (1.0, 1.0, &rise)])?;
     move_through(h!("Scale.Y"), &[(0.08, 0.88, &fall), (0.24, 1.07, &rise), (0.60, 1.02, &fall), (0.70, 0.88, &rise), (1.0, 1.0, &rise)])
 }
+/// One beat from a resting waveform. No timer or repeated painting on the UI thread.
+pub fn heartbeat(v: &Visual) -> Result<()> {
+    let pulse = v.Compositor()?.CreateScalarKeyFrameAnimation()?;
+    for (t, height) in [(0.0, 1.0), (0.12, 0.6), (0.32, 1.65), (0.58, 0.85), (1.0, 1.0)] {
+        pulse.InsertKeyFrame(t, height)?;
+    }
+    pulse.SetDuration(span(Duration::from_millis(620)))?;
+    v.StartAnimation(h!("Scale.Y"), &pulse)?;
+    fade(v, Some(1.0), 0.7, Duration::from_millis(460), Duration::from_millis(160))
+}
+
 /// Sink by about `down` pixels and come back up: what it stands for went away.
 pub fn dip(v: &Visual, down: f32, on: Option<Spring>) -> Result<()> {
     let Some(s) = on else { return Ok(()) };

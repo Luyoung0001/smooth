@@ -139,6 +139,8 @@ pub enum Drawn {
     /// Name to take a letter from while there is no icon.
     Letter(String),
     Dot(Color),
+    /// The time identifies a new check even when the number is unchanged.
+    Heartbeat(Color, i64),
     /// The mark of Start.
     Mark,
 }
@@ -148,6 +150,7 @@ impl PartialEq for Drawn {
             (Drawn::Icon(a, x), Drawn::Icon(b, y)) => Rc::ptr_eq(a, b) && x == y,
             (Drawn::Letter(a), Drawn::Letter(b)) => a == b,
             (Drawn::Dot(a), Drawn::Dot(b)) => a == b,
+            (Drawn::Heartbeat(a, t), Drawn::Heartbeat(b, u)) => a == b && t == u,
             (Drawn::Mark, Drawn::Mark) => true,
             _ => false,
         }
@@ -405,6 +408,10 @@ pub fn draw_sprite(p: &Painter, c: &Palette, d: &Drawn, r: Rect) {
         Drawn::Icon(b, o) => p.image_fit(b, r, *o),
         Drawn::Letter(n) => letter(p, c, n, r),
         Drawn::Dot(col) => p.fill(r, r.h / 2.0, *col),
+        Drawn::Heartbeat(col, _) => {
+            let wave = [0.5, 0.5, 0.64, 0.38, 1.0, 0.0, 0.5, 0.5, 0.64, 0.5, 0.5];
+            p.chart(r.inset(1.0, 2.0), &wave, 1.55, *col, false);
+        }
         // Four drops around a point.
         Drawn::Mark => {
             for (dx, dy) in [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
