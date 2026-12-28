@@ -187,6 +187,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::Cpu => tr("Processor"),
         Island::Disk => tr("Disks"),
         Island::Network => tr("Network"),
+        Island::Batteries => "Battery Dock",
         Island::Ai => tr("AI limits"),
         Island::Github => "GitHub",
         Island::ScreenTime => tr("Screen time"),
@@ -269,7 +270,22 @@ fn rows(l: &mut List, p: Page) {
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
-                l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
+                let note = if i == Island::Batteries { "This PC and connected Bluetooth devices" } else { "" };
+                l.switch(
+                    island_name(i),
+                    note,
+                    on,
+                    Act::Set(Rc::new(move |c| {
+                        if on {
+                            c.bar.order.retain(|x| *x != i);
+                        } else if i == Island::Batteries {
+                            let at = c.bar.order.iter().position(|x| *x == Island::Pill).unwrap_or(0);
+                            c.bar.order.insert(at, i);
+                        } else {
+                            c.bar.order.push(i);
+                        }
+                    })),
+                );
             }
             if cfg.bar.order.contains(&Island::Disk) {
                 l.pick(tr("On the disk island"), "", picks!(cfg.bar.disk, bar.disk; tr("Free space") => DiskShows::Free, tr("Activity") => DiskShows::Activity));

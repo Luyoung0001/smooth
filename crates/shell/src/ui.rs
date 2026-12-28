@@ -59,6 +59,8 @@ pub mod g {
     pub const HEADPHONES: char = '\u{E7F6}';
     pub const SPEAKER: char = '\u{E7F5}';
     pub const KEYBOARD: char = '\u{E765}';
+    pub const MOUSE: char = '\u{E962}';
+    pub const PHONE: char = '\u{E8EA}';
     pub const PERSON: char = '\u{E77B}';
     pub const BRUSH: char = '\u{E771}';
     pub const APPS: char = '\u{E71D}';
@@ -184,6 +186,8 @@ pub struct Ui<'a, 'p> {
 /// What depends on the screen the view is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Ctx {
+    /// Show the PC charge in Status only when the dedicated dock doesn't fit.
+    pub batteries: bool,
     /// How many app buttons fit in the bar.
     pub apps: usize,
     pub monitor: isize,

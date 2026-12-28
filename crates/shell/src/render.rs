@@ -89,6 +89,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "batteries" | "widget-batteries" => {
+            use smooth_core::battery::Kind;
+            st.cfg.look.glass = Glass::Liquid;
+            st.cfg.bar.order = vec![Island::Network, Island::Cpu, Island::Batteries, Island::Pill, Island::Apps, Island::Status];
+            st.net.devices = [("Arc Mouse", Kind::Mouse, Some(16)), ("Studio Keyboard", Kind::Keyboard, Some(66)), ("Phone", Kind::Phone, Some(82))]
+                .into_iter()
+                .map(|(name, kind, battery)| os::net::Bluetooth { name: name.into(), kind, battery, connected: true })
+                .collect();
+            if name == "batteries" {
+                return Some(vec![]);
+            }
+            What::Widget(Island::Batteries)
+        }
         "liquid" => {
             st.cfg.look.glass = Glass::Liquid;
             st.cfg.bar.order = vec![Island::Network, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
@@ -322,7 +335,7 @@ fn layers(gfx: &Rc<Gfx>, demo: impl Fn() -> State, mut icons: std::collections::
             }
             _ => {}
         }
-        let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+        let mut ctx = Ctx { batteries: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
         let whole = list.is_empty();
         let parts: Vec<(What, Rect)> = if whole {
             layout::islands(&st, sh, &mut ctx, None).into_iter().map(|(i, r)| (What::Island(i), r)).collect()
@@ -476,7 +489,7 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
 }
 fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u32, Vec<u8>)> {
     let sh = &gfx.shared;
-    let mut ctx = Ctx { apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
+    let mut ctx = Ctx { batteries: false, apps: 10, monitor: 1, w: 1920.0, h: 1080.0 };
     let (w, h) = match list.first() {
         None => (1920.0, 130.0),
         Some(x) => {
@@ -622,7 +635,7 @@ fn demo(dark: bool, wall: Option<&str>, accent: Option<Color>) -> State {
         sessions: vec![ses(r"C:\Windows\explorer.exe", 0.8, false), ses(r"C:\Windows\notepad.exe", 0.4, true), ses("", 0.5, false)],
     };
     let wifi = |s: &str, signal, secure, known, connected| os::net::Wifi { ssid: s.into(), signal, secure, known, connected, profile: String::new() };
-    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery };
+    let bt = |n: &str, connected, battery| os::net::Bluetooth { name: n.into(), connected, battery, ..Default::default() };
     st.net = os::net::Net {
         online: true,
         name: "Lighthouse".into(),

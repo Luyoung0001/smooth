@@ -66,6 +66,7 @@ pub enum Tick {
     Files,
     Towns,
     Rescan,
+    Batteries,
     Weather,
     Calendars,
     Github,
@@ -523,6 +524,14 @@ impl App {
         } else if !stats {
             self.cancel(Tick::Stats);
         }
+        // Quick Bluetooth already scans every ten seconds while its list is open.
+        let dock = self.screens.iter().any(|s| s.side == Side::Here && s.island(Island::Batteries).is_some());
+        let batteries = self.visible && !self.game && self.st.net.bluetooth == Some(true) && (dock || widget == Some(Island::Batteries)) && self.panel() != Some(&What::Quick(Quick::Bluetooth));
+        if !batteries {
+            self.cancel(Tick::Batteries);
+        } else if !self.waiting(Tick::Batteries) {
+            self.after(Tick::Batteries, 0);
+        }
         // The second hand: a running timer, or a song that is being looked at.
         let home = self.shown.panel.as_ref().is_some_and(|p| p.what == What::Home);
         let playing = self.st.track.as_ref().is_some_and(|t| t.playing);
@@ -658,6 +667,11 @@ impl App {
                 if q.chars().count() >= 2 {
                     jobs::towns(&self.link, &q);
                 }
+            }
+            Tick::Batteries => {
+                let _ = self.to.net.send(net::Cmd::Devices);
+                let open = self.panel() == Some(&What::Widget(Island::Batteries));
+                self.after(Tick::Batteries, if open { 10_000 } else { 30_000 });
             }
             Tick::Rescan => {
                 let cmd = match self.panel() {
@@ -1771,6 +1785,12 @@ impl App {
             What::Update if self.st.update.release.is_none() => self.look_for_update(),
             What::Widget(Island::Wallpaper) => jobs::wallpapers(&self.link),
             What::Widget(Island::Ai) => self.after(Tick::Limits, 0),
+            What::Widget(Island::Batteries) => {
+                self.power();
+                if self.st.net.bluetooth == Some(true) {
+                    self.after(Tick::Batteries, 0);
+                }
+            }
             What::Widget(Island::ScreenTime) => {
                 self.st.screen_day = 0;
                 self.screen_time();

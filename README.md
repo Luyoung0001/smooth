@@ -67,6 +67,10 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
+**Battery Dock** is optional under *Settings → Bar → Islands*. It shows the PC and connected Bluetooth devices.
+Click to see all devices, including any beyond the four on the bar. A dash means Windows has no battery reading.
+The dock checks Bluetooth levels every 30 seconds while visible and every 10 seconds while open.
+
 ![Light theme: weather, home panel and Start](docs/images/light.jpg)
 
 Colours follow the wallpaper. There is a dark and a light theme, keyboard control everywhere, names and values for screen readers,

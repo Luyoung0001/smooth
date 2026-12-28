@@ -17,6 +17,7 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
+    ctx.batteries = order.contains(&Island::Batteries);
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
@@ -34,6 +35,12 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         let far = |i: &Item<Island>| order.iter().position(|o| *o == i.kind).unwrap_or(mid).abs_diff(mid);
         let Some(out) = items.iter().filter(|i| !i.kind.fixed()).max_by_key(|i| far(i)).map(|i| i.kind) else { break };
         items.retain(|i| i.kind != out);
+        if out == Island::Batteries {
+            ctx.batteries = false;
+            if let Some(status) = items.iter_mut().find(|i| i.kind == Island::Status) {
+                status.w = bar::size(st, sh, *ctx, Island::Status).0;
+            }
+        }
     }
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
@@ -123,11 +130,26 @@ mod tests {
     use smooth_compose::Gfx;
     fn screen(w: f32, h: f32) -> (Ctx, State) {
         let look = smooth_platform::util::SystemLook { dark: true, transparency: true, animations: true, h24: true, language: "en", accent: None };
-        (Ctx { apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
+        (Ctx { batteries: false, apps: 0, monitor: 0, w, h }, State::new(Default::default(), look))
     }
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn pc_charge_returns_to_status_when_the_dock_does_not_fit() {
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920.0, 1080.0);
+        st.battery = Some(smooth_platform::power::Battery { percent: 86, charging: false, plugged: true, saver: false, minutes: None });
+        let with_pc = bar::size(&st, &sh, ctx, Island::Status).0;
+        st.cfg.bar.order = vec![Island::Batteries, Island::Status, Island::Pill, Island::Apps];
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert!(ctx.batteries && row.iter().any(|(i, r)| *i == Island::Status && r.w < with_pc));
+        ctx.w = 380.0;
+        let small = islands(&st, &sh, &mut ctx, None);
+        assert!(!ctx.batteries && !small.iter().any(|(i, _)| *i == Island::Batteries));
+        assert!(small.iter().any(|(i, r)| *i == Island::Status && r.w == with_pc));
+    }
+
     #[test]
     fn network_has_one_compact_column_and_keeps_its_width() {
         let sh = shared();

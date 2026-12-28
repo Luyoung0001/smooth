@@ -99,6 +99,7 @@ pub enum Island {
     Cpu,
     Disk,
     Network,
+    Batteries,
     Ai,
     Github,
     ScreenTime,
@@ -116,6 +117,7 @@ impl Island {
         Island::Cpu,
         Island::Disk,
         Island::Network,
+        Island::Batteries,
         Island::Ai,
         Island::Github,
         Island::ScreenTime,
@@ -499,6 +501,14 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn battery_dock_is_optional_and_keeps_its_position() {
+        assert!(!Config::default().bar.order.contains(&Island::Batteries));
+        let cfg = Config::parse("[bar]\norder = [\"status\", \"batteries\", \"pill\", \"apps\"]");
+        assert_eq!(cfg.bar.order, [Island::Status, Island::Batteries, Island::Pill, Island::Apps]);
+        assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+    }
+
     #[test]
     fn liquid_is_opt_in() {
         assert_eq!(Config::parse("").look.glass, Glass::Live);
