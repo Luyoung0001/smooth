@@ -2190,6 +2190,9 @@ impl App {
         }
         self.unsaved.config = true;
         self.after(Tick::Save, 400);
+        if was.bar.unified != now.bar.unified {
+            self.restyle();
+        }
         if was.look != now.look || was.general.language != now.general.language {
             if was.look.font != now.look.font {
                 self.gfx.shared.set_family(&now.look.font);

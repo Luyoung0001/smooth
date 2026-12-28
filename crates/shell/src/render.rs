@@ -89,6 +89,19 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "unified" | "separate" => {
+            pick(st, "batteries")?;
+            st.cfg.bar.unified = name == "unified";
+            st.cfg.bar.order = vec![Island::Ai, Island::Batteries, Island::Network, Island::Disk, Island::Cpu, Island::Memory, Island::Pill, Island::Apps, Island::Github, Island::Status];
+            st.cfg.ai.detail = smooth_core::config::Detail::Numbers;
+            let seen = st.accounts.iter().find(|p| p.id == "codex")?.seen;
+            st.codex_check = Some(CodexCheck { checked: os::util::now(), seen, from_wsl: true });
+            st.code = None;
+            st.track = None;
+            st.events.clear();
+            st.cfg.bar.icon_size = 19.0;
+            return Some(vec![]);
+        }
         "batteries" | "widget-batteries" => {
             use smooth_core::battery::Kind;
             st.cfg.look.glass = Glass::Liquid;
@@ -506,15 +519,21 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
-                if st.cfg.look.glass == Glass::Liquid {
-                    if let Some(r) = layout::plate(&all, st.cfg.bar.edge, ctx) {
-                        liquid(p, st, r.offset(0.0, h - ctx.h), r.h / 2.0, BASE_OPACITY);
+                let unified = st.cfg.bar.unified;
+                if let Some(r) = layout::plate(&all, st.cfg.bar.edge, ctx, unified) {
+                    let r = r.offset(0.0, h - ctx.h);
+                    if unified {
+                        glass(p, st, r, r.h / 2.0);
+                    } else if st.cfg.look.glass == Glass::Liquid {
+                        liquid(p, st, r, r.h / 2.0, BASE_OPACITY);
                     }
                 }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
-                    glass(p, st, r, views::radius(&what, r.h));
+                    if !unified || r.h > views::bar::PILL_H {
+                        glass(p, st, r, views::radius(&what, r.h));
+                    }
                     view(p, st, ctx, &what, r);
                 }
             }

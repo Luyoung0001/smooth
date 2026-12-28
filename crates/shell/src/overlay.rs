@@ -91,6 +91,13 @@ pub struct Scene {
     pub news: bool,
 }
 impl Side {
+    fn plate_opacity(self, unified: bool) -> f32 {
+        match self {
+            Side::Here if unified => 1.0,
+            Side::Here => BASE_OPACITY,
+            _ => 0.0,
+        }
+    }
     pub fn of(s: Scene) -> Side {
         match s {
             _ if !s.away || s.revealed || s.used => Side::Here,
@@ -276,13 +283,15 @@ impl Overlay {
             None => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
-        if matches!(self.style.backdrop, Backdrop::Liquid(_)) {
+        if st.cfg.bar.unified || matches!(self.style.backdrop, Backdrop::Liquid(_)) {
             if self.plate.is_none() {
                 let plate = smooth_compose::Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
                 self.bars.Children()?.InsertAtBottom(&plate.root)?;
                 self.plate = Some(Box::new(plate));
             }
-            self.plate.as_ref().unwrap().style(&self.style, &st.pal)?;
+            let plate = self.plate.as_ref().unwrap();
+            plate.style(&self.style, &st.pal)?;
+            plate.hide()?;
         } else if let Some(plate) = self.plate.take() {
             self.bars.Children()?.Remove(&plate.root)?;
         }
@@ -348,12 +357,12 @@ impl Overlay {
             }
         }
         if let Some(plate) = &self.plate {
-            if let Some(r) = layout::plate(&places, st.cfg.bar.edge, self.ctx) {
+            if let Some(r) = layout::plate(&places, st.cfg.bar.edge, self.ctx, st.cfg.bar.unified) {
                 let shape = smooth_compose::Shape { rect: px(r, self.scale), radius: r.h * self.scale / 2.0 };
                 plate.move_to(shape, motion.follow().filter(|_| plate.visible()))?;
                 if !plate.visible() {
                     plate.show()?;
-                    let opacity = if self.side == Side::Here { BASE_OPACITY } else { 0.0 };
+                    let opacity = self.side.plate_opacity(st.cfg.bar.unified);
                     fade(&plate.root, None, opacity, Duration::ZERO, Duration::ZERO)?;
                 }
             } else {
@@ -380,10 +389,13 @@ impl Overlay {
         let mut old = std::mem::take(&mut self.bar);
         for (i, r) in &places {
             let what = panel.as_ref().map(|p| &p.what).filter(|_| grown.is_some_and(|(owner, _)| owner == *i)).cloned().unwrap_or(What::Island(*i));
+            let held = shown.held.is_some_and(|h| h.0 == *i);
+            let detached = held || !matches!(what, What::Island(_)) || (*i == Island::Pill && (self.alone || r.h > views::bar::PILL_H));
+            let frame = (!st.cfg.bar.unified || detached).then_some(&self.style);
             match old.iter().position(|b| b.0 == *i) {
                 Some(k) => {
                     let (_, mut s) = old.remove(k);
-                    let held = shown.held.is_some_and(|h| h.0 == *i);
+                    s.frame(&cx, frame)?;
                     let opens = matches!(s.what, What::Island(_)) && !matches!(what, What::Island(_));
                     // Growing swings a little, going back does not.
                     let spring = match panel {
@@ -406,7 +418,7 @@ impl Overlay {
                     self.bar.push((*i, s));
                 }
                 None => {
-                    let s = Surface::new(&cx, &self.style, size, &what, *r, edge)?;
+                    let s = Surface::new(&cx, frame, size, &what, *r, edge)?;
                     let c = Carrier::new(&self.gfx, &s.glass)?;
                     self.bars.Children()?.InsertAtTop(&c.visual)?;
                     if first || !self.side.shows(*i) {
@@ -457,7 +469,7 @@ impl Overlay {
                 }
                 (None, Some(p)) => {
                     let r = rect_of(&p);
-                    let s = Surface::new(&cx, &self.style, size, &p.what, r, anchor)?;
+                    let s = Surface::new(&cx, Some(&self.style), size, &p.what, r, anchor)?;
                     self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                     let at = match &p.what {
                         What::Menu(_) => (p.from.x, p.from.y),
@@ -507,7 +519,7 @@ impl Overlay {
             (Some(s), Some((what, r))) => s.update(&cx, what, *r, dirty, None)?,
             (None, Some((what, r))) => {
                 // At once: it takes the place of what the pointer was on.
-                let s = Surface::new(&cx, &self.style, size, what, *r, (0.0, 0.0))?;
+                let s = Surface::new(&cx, Some(&self.style), size, what, *r, (0.0, 0.0))?;
                 self.panels.Children()?.InsertAtTop(&s.glass.root)?;
                 s.glass.show()?;
                 self.cargo = Some(s);
@@ -623,6 +635,13 @@ impl Overlay {
             let strip = (2.0 * k).round().max(2.0) as i32;
             let y = if st.cfg.bar.edge == Edge::Bottom { self.m.h - strip } else { 0 };
             v.push((0, y, self.m.w, y + strip, 0));
+        }
+        if st.cfg.bar.unified && self.side == Side::Here {
+            if let Some(plate) = self.plate.as_ref().filter(|p| p.visible()) {
+                let shape = plate.target();
+                let r = shape.rect;
+                v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, shape.radius as i32));
+            }
         }
         let resting: Vec<Rect> = self.bar.iter().filter(|b| self.side.shows(b.0) && matches!(b.1.what, What::Island(_))).map(|b| self.to_the_edge(st, b.0, b.1.rect)).collect();
         for r in resting {
@@ -790,7 +809,7 @@ impl Overlay {
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
         if let Some(plate) = &self.plate {
-            let opacity = if side == Side::Here { BASE_OPACITY } else { 0.0 };
+            let opacity = side.plate_opacity(st.cfg.bar.unified);
             let _ = fade(&plate.root, None, opacity, motion.popover(), Duration::ZERO);
         }
         if side == Side::Gone {

@@ -187,6 +187,8 @@ pub struct Look {
 pub struct Bar {
     pub edge: Edge,
     pub order: Vec<Island>,
+    /// One background, with the application dock pinned to the right.
+    pub unified: bool,
     pub all_screens: bool,
     /// Only with a bar on every screen.
     pub apps_on: AppsOn,
@@ -211,6 +213,25 @@ pub struct Bar {
 }
 
 impl Bar {
+    /// A status drag in the unified bar leaves the dock's separate position intact.
+    pub fn reordered(&self, item: Island, before: Option<Island>) -> Vec<Island> {
+        let mut order = self.order.clone();
+        let dock = order.iter().position(|i| *i == Island::Apps).filter(|_| self.unified);
+        if let Some(at) = dock {
+            if item == Island::Apps {
+                return order;
+            }
+            order.remove(at);
+        }
+        order.retain(|i| *i != item);
+        let at = before.and_then(|k| order.iter().position(|i| *i == k)).unwrap_or(order.len());
+        order.insert(at, item);
+        if let Some(at) = dock {
+            order.insert(at, Island::Apps);
+        }
+        order
+    }
+
     pub fn toggle_tray_pin(&mut self, key: &str) {
         if self.tray_pins.iter().any(|k| k == key) {
             self.tray_pins.retain(|k| k != key);
@@ -346,6 +367,7 @@ impl Default for Bar {
         Self {
             edge: Edge::Bottom,
             order: vec![Disk, Memory, Cpu, Status, Pill, Apps, Ai],
+            unified: true,
             all_screens: true,
             apps_on: AppsOn::Everywhere,
             floating_panels: false,
@@ -501,6 +523,25 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_layouts_start_unified_and_remember_opting_out() {
+        let mut cfg = Config::parse("[bar]\norder = [\"apps\", \"pill\", \"status\"]");
+        assert!(cfg.bar.unified);
+        assert_eq!(cfg.bar.order, [Island::Apps, Island::Pill, Island::Status]);
+        cfg.bar.unified = false;
+        assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+    }
+
+    #[test]
+    fn status_drag_leaves_the_app_slot_in_place_only_when_unified() {
+        use Island::*;
+        let mut bar = Bar { order: vec![Cpu, Apps, Pill, Status], ..Bar::default() };
+        assert_eq!(bar.reordered(Cpu, Some(Pill)), bar.order);
+        assert_eq!(bar.reordered(Cpu, None), [Pill, Apps, Status, Cpu]);
+        bar.unified = false;
+        assert_eq!(bar.reordered(Cpu, None), [Apps, Pill, Status, Cpu]);
+    }
+
     #[test]
     fn battery_dock_is_optional_and_keeps_its_position() {
         assert!(!Config::default().bar.order.contains(&Island::Batteries));

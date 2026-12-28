@@ -17,15 +17,23 @@ pub const STRIP: f32 = bar::PILL_H + MARGIN * 2.0 - 4.0;
 /// `grown`: an island that has turned into a panel of that size; the others make room for it.
 pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f32, f32))>) -> Vec<(Island, Rect)> {
     let order = &st.cfg.bar.order;
+    let unified = st.cfg.bar.unified;
+    let gap = if unified { 0.0 } else { GAP };
     ctx.batteries = order.contains(&Island::Batteries);
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
+    // Keep the saved layout intact when switching between one bar and separate islands.
+    if unified {
+        if let Some(at) = items.iter().position(|i| i.kind == Island::Apps) {
+            items[at..].rotate_left(1);
+        }
+    }
     // Keep the user's position in the order even when all favourite apps are closed.
     items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
-        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + GAP).sum();
+        let others: f32 = items.iter().filter(|i| i.kind != Island::Apps).map(|i| i.w + gap).sum();
         let (least, room) = (10.0 + bar::SLOT, ctx.w - MARGIN * 2.0 - others);
         ctx.apps = fit_apps(n, bar::SLOT, least, room);
         if ctx.apps >= n.min(4) && room >= least {
@@ -46,8 +54,8 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
     // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
-    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
-    let mut placed = row(&items, ctx.w, GAP);
+    let corner = items.pop_if(|i| !unified && i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
+    let mut placed = row(&items, ctx.w, gap);
     let corner = corner.filter(|c| {
         let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
         if !room {
@@ -64,7 +72,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
             Ordering::Equal => 0.5,
             Ordering::Greater => 0.0,
         };
-        placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
+        placed = grow(&placed, i, s.0, hold, ctx.w, gap, MARGIN);
     }
     // Like everything next to a panel, it leaves when there is no room for both.
     placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
@@ -83,9 +91,9 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
-/// A thin plate follows the row, leaving the separate desktop button in its corner.
-pub fn plate(row: &[(Island, Rect)], edge: Edge, screen: Ctx) -> Option<Rect> {
-    let mut items = row.iter().filter(|(i, _)| *i != Island::ShowDesktop);
+/// The unified bar includes every item. Separate islands leave the desktop corner clear.
+pub fn plate(row: &[(Island, Rect)], edge: Edge, screen: Ctx, unified: bool) -> Option<Rect> {
+    let mut items = row.iter().filter(|(i, _)| unified || *i != Island::ShowDesktop);
     let left = items.next()?.1.x;
     let right = items.next_back()?.1.right();
     let height = bar::PILL_H + 8.0;
@@ -142,12 +150,21 @@ mod tests {
         st.battery = Some(smooth_platform::power::Battery { percent: 86, charging: false, plugged: true, saver: false, minutes: None });
         let with_pc = bar::size(&st, &sh, ctx, Island::Status).0;
         st.cfg.bar.order = vec![Island::Batteries, Island::Status, Island::Pill, Island::Apps];
-        let row = islands(&st, &sh, &mut ctx, None);
-        assert!(ctx.batteries && row.iter().any(|(i, r)| *i == Island::Status && r.w < with_pc));
-        ctx.w = 380.0;
-        let small = islands(&st, &sh, &mut ctx, None);
-        assert!(!ctx.batteries && !small.iter().any(|(i, _)| *i == Island::Batteries));
-        assert!(small.iter().any(|(i, r)| *i == Island::Status && r.w == with_pc));
+        for unified in [false, true] {
+            st.cfg.bar.unified = unified;
+            ctx.w = 1920.0;
+            let row = islands(&st, &sh, &mut ctx, None);
+            assert!(ctx.batteries && row.iter().any(|(i, r)| *i == Island::Status && r.w < with_pc));
+            // The compact home button and gapless row can fit the dock at the old cutoff.
+            let needed = row.last().unwrap().1.right() - row[0].1.x + 2.0 * MARGIN;
+            ctx.w = needed;
+            islands(&st, &sh, &mut ctx, None);
+            assert!(ctx.batteries);
+            ctx.w = if unified { needed - 1.0 } else { 380.0 };
+            let small = islands(&st, &sh, &mut ctx, None);
+            assert!(!ctx.batteries && !small.iter().any(|(i, _)| *i == Island::Batteries));
+            assert!(small.iter().any(|(i, r)| *i == Island::Status && r.w == with_pc));
+        }
     }
 
     #[test]
@@ -163,12 +180,36 @@ mod tests {
     }
 
     #[test]
+    fn unified_bar_moves_only_apps_and_preserves_the_saved_layout() {
+        use Island::*;
+        let sh = shared();
+        let (mut ctx, mut st) = screen(1920., 1080.);
+        let saved = [Ai, Apps, Pill, Status, ShowDesktop];
+        st.cfg.bar.order = saved.to_vec();
+        for edge in [Edge::Top, Edge::Bottom] {
+            st.cfg.bar.edge = edge;
+            let row = islands(&st, &sh, &mut ctx, None);
+            assert_eq!(row.iter().map(|b| b.0).collect::<Vec<_>>(), [Ai, Pill, Status, ShowDesktop, Apps]);
+            assert!(row.windows(2).all(|pair| pair[0].1.right() == pair[1].1.x));
+            let background = plate(&row, edge, ctx, true).unwrap();
+            assert_eq!(background.x, row[0].1.x - 5.);
+            assert_eq!(background.right(), row.last().unwrap().1.right() + 5.);
+            assert!(row.iter().all(|b| b.1.cy() == background.cy()));
+        }
+        st.cfg.bar.unified = false;
+        let row = islands(&st, &sh, &mut ctx, None);
+        assert_eq!(row.iter().map(|b| b.0).collect::<Vec<_>>(), saved);
+        assert_eq!(row[0].1.right() + GAP, row[1].1.x);
+        assert_eq!(row.last().unwrap().1.right(), ctx.w - MARGIN);
+    }
+
+    #[test]
     fn plate_tracks_the_row_on_both_edges() {
         let (ctx, _) = screen(1920., 1080.);
         let row = [(Island::Ai, rect(400., 0., 90., 40.)), (Island::Pill, rect(498., 0., 142., 46.)), (Island::ShowDesktop, rect(1872., 0., 40., 40.))];
-        assert_eq!(plate(&row, Edge::Top, ctx), Some(rect(395., 4., 250., 54.)));
-        assert_eq!(plate(&row, Edge::Bottom, ctx), Some(rect(395., 1022., 250., 54.)));
-        assert_eq!(plate(&row[..1], Edge::Bottom, ctx), None);
+        assert_eq!(plate(&row, Edge::Top, ctx, false), Some(rect(395., 4., 250., 54.)));
+        assert_eq!(plate(&row, Edge::Bottom, ctx, false), Some(rect(395., 1022., 250., 54.)));
+        assert_eq!(plate(&row[..1], Edge::Bottom, ctx, false), None);
     }
 
     #[test]
@@ -255,6 +296,7 @@ mod tests {
     fn the_button_for_the_desktop_goes_to_the_corner() {
         let sh = shared();
         let (mut ctx, mut st) = screen(1536.4, 864.0);
+        st.cfg.bar.unified = false;
         let before = islands(&st, &sh, &mut ctx, None);
         st.cfg.bar.order.push(Island::ShowDesktop);
         let mut after = islands(&st, &sh, &mut ctx, None);

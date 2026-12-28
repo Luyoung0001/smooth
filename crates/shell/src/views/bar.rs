@@ -520,7 +520,11 @@ pub fn level_color(c: &Palette, level: u8) -> Color {
 fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
     let c = f.c;
     let icon = st.cfg.bar.icon_size;
-    f.gap(5.0);
+    if st.cfg.bar.unified {
+        f.add(5.0, |ui, r| ui.p.fill(r.center(1.0, 24.0), 0.5, c.text.alpha(0.23)));
+    } else {
+        f.gap(5.0);
+    }
     f.add(SLOT, |ui, r| {
         let a = r.center(36.0, 32.0);
         ui.out.sprites.push(Sprite { key: START.into(), r: a.center(icon, icon), draw: Drawn::Mark, magnify: true });
@@ -616,6 +620,7 @@ pub fn shot_place(st: &State) -> Option<Rect> {
 fn pill(f: &mut Flow, st: &State) {
     let c = f.c;
     match st.pill() {
+        Pill::Idle if st.cfg.bar.unified => f.add(H, |ui, r| ui.p.icon(g::HOME, r, 16.0, c.accent)),
         Pill::Idle => {
             f.gap(18.0);
             f.add(8.0, |ui, r| ui.p.circle(r.cx(), r.cy(), 3.5, c.accent));

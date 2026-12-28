@@ -265,6 +265,17 @@ impl Glass {
         Ok(x)
     }
 
+    /// Return to a shared background after a panel folds back into the bar.
+    pub fn clear_style(&self) -> Result<()> {
+        if let Some(edge) = self.reflection.take() {
+            self.tint.Children()?.Remove(&edge)?;
+        }
+        for sprite in [&self.backdrop, &self.tint, &self.shadow] {
+            sprite.SetBrush(None::<&CompositionBrush>)?;
+        }
+        self.rim.Shapes()?.GetAt(0)?.cast::<CompositionSpriteShape>()?.SetStrokeBrush(None::<&CompositionBrush>)
+    }
+
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
         match &s.backdrop {

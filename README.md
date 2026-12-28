@@ -67,6 +67,9 @@ permission, and a click opens that thread. Off until you switch it on under *Not
 **Quick settings** hold Wi-Fi, Bluetooth, sound output, a volume for every app, brightness (external monitors too), power
 mode, colour picker, night light, and the icons other programs keep in the notification area.
 
+**Unified bar** puts status items on the left and apps on the right by default. Drag status items to reorder them.
+Turn off *Settings → Bar → Unified bar* to restore separate islands and the saved position of the app dock.
+
 **Battery Dock** is optional under *Settings → Bar → Islands*. It shows the PC and connected Bluetooth devices.
 Click to see all devices, including any beyond the four on the bar. A dash means Windows has no battery reading.
 The dock checks Bluetooth levels every 30 seconds while visible and every 10 seconds while open.
