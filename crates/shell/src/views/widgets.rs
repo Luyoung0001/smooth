@@ -76,12 +76,16 @@ pub fn draw(ui: &mut Ui, w: &What) {
             top(ui, a, true);
         }
         Island::Cpu => {
-            title(ui, &mut a, tr("Processor"), "");
+            title(ui, &mut a, tr("Processor"), &thermal_zone(st).unwrap_or_default());
             let mut r = a.cut_top(80.0);
             a.cut_top(12.0);
             ui.card(r);
             r = r.inset(14.0, 12.0);
-            ui.text(&percent(st.stats.cpu), r.cut_left(86.0), 26.0, 600, c.text);
+            let mut load = r.cut_left(86.0);
+            if let Some(mhz) = st.stats.mhz {
+                ui.text(&frequency(mhz), load.cut_bottom(20.0), 12.5, 400, c.dim);
+            }
+            ui.text(&percent(st.stats.cpu), load, 26.0, 600, c.text);
             let mut h: Vec<f32> = st.cpu.iter().copied().collect();
             while h.len() < 60 {
                 h.insert(0, 0.0);

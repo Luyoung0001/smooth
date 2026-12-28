@@ -7,6 +7,7 @@ use windows::Win32::NetworkManagement::IpHelper::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Ioctl::*;
+use windows::Win32::System::Performance::*;
 use windows::Win32::System::ProcessStatus::*;
 use windows::Win32::System::SystemInformation::*;
 use windows::Win32::System::Threading::*;
@@ -25,6 +26,9 @@ pub struct Disk {
 pub struct Stats {
     /// 0–1.
     pub cpu: f32,
+    pub mhz: Option<f64>,
+    /// The hottest Windows thermal zone, in Celsius. It need not be the CPU package.
+    pub zone: Option<(String, f64)>,
     pub mem_used: u64,
     pub mem_total: u64,
     pub disks: Vec<Disk>,
@@ -42,6 +46,7 @@ pub struct Process {
 #[derive(Default)]
 pub struct Sampler {
     cpu: (u64, u64),
+    counters: Option<Counters>,
     net: Option<(u64, u64, Instant)>,
     /// Idle time and clock of each drive, by its number.
     drives: HashMap<u32, (i64, i64)>,
@@ -49,6 +54,86 @@ pub struct Sampler {
     per_process: HashMap<u32, (u64, u64)>,
     process_total: u64,
     top_at: Option<Instant>,
+}
+
+/// Keep the query on the sampler thread. Actual Frequency needs two readings.
+#[derive(Default)]
+struct Counters {
+    query: PDH_HQUERY,
+    frequency: PDH_HCOUNTER,
+    temperature: PDH_HCOUNTER,
+}
+impl Drop for Counters {
+    fn drop(&mut self) {
+        if !self.query.is_invalid() {
+            unsafe { PdhCloseQuery(self.query) };
+        }
+    }
+}
+
+fn reading(value: &PDH_FMT_COUNTERVALUE) -> Option<f64> {
+    if !matches!(value.CStatus, PDH_CSTATUS_VALID_DATA | PDH_CSTATUS_NEW_DATA) {
+        return None;
+    }
+    // Both counters are requested as PDH_FMT_DOUBLE.
+    let n = unsafe { value.Anonymous.doubleValue };
+    n.is_finite().then_some(n)
+}
+
+fn zone_celsius(tenths_kelvin: f64) -> Option<f64> {
+    let c = tenths_kelvin / 10.0 - 273.15;
+    (-50.0..=150.0).contains(&c).then_some(c)
+}
+
+impl Counters {
+    fn open() -> Self {
+        let mut query = PDH_HQUERY::default();
+        unsafe {
+            if PdhOpenQueryW(PCWSTR::null(), 0, &mut query) != 0 {
+                return Self::default();
+            }
+            let add = |path: PCWSTR| {
+                let mut handle = PDH_HCOUNTER::default();
+                if PdhAddEnglishCounterW(query, path, 0, &mut handle) == 0 {
+                    handle
+                } else {
+                    PDH_HCOUNTER::default()
+                }
+            };
+            Self { query, frequency: add(w!("\\Processor Information(_Total)\\Actual Frequency")), temperature: add(w!("\\Thermal Zone Information(*)\\High Precision Temperature")) }
+        }
+    }
+    fn sample(&self, stats: &mut Stats) {
+        unsafe {
+            if self.query.is_invalid() || PdhCollectQueryData(self.query) != 0 {
+                return;
+            }
+            let mut v = PDH_FMT_COUNTERVALUE::default();
+            if !self.frequency.is_invalid() && PdhGetFormattedCounterValue(self.frequency, PDH_FMT_DOUBLE, None, &mut v) == 0 {
+                stats.mhz = reading(&v).filter(|n| *n > 0.0);
+            }
+            if self.temperature.is_invalid() {
+                return;
+            }
+            let (mut bytes, mut count) = (0, 0);
+            if PdhGetFormattedCounterArrayW(self.temperature, PDH_FMT_DOUBLE, &mut bytes, &mut count, None) != PDH_MORE_DATA || bytes == 0 {
+                return;
+            }
+            // PDH writes an aligned array followed by its instance names into one buffer.
+            let mut items = vec![PDH_FMT_COUNTERVALUE_ITEM_W::default(); (bytes as usize).div_ceil(size_of::<PDH_FMT_COUNTERVALUE_ITEM_W>())];
+            if PdhGetFormattedCounterArrayW(self.temperature, PDH_FMT_DOUBLE, &mut bytes, &mut count, Some(items.as_mut_ptr())) != 0 {
+                return;
+            }
+            for item in items.iter().take(count as usize) {
+                let Some(c) = reading(&item.FmtValue).and_then(zone_celsius) else { continue };
+                if stats.zone.as_ref().is_none_or(|(_, t)| c > *t) && !item.szName.is_null() {
+                    let Ok(name) = item.szName.to_string() else { continue };
+                    let short = name.rsplit('.').next().unwrap_or_default().to_ascii_uppercase();
+                    stats.zone = Some((short, c));
+                }
+            }
+        }
+    }
 }
 
 fn ft(t: FILETIME) -> u64 {
@@ -64,7 +149,7 @@ fn cpu_times() -> (u64, u64) {
 }
 
 impl Sampler {
-    pub fn sample(&mut self, disks: bool, disk_activity: bool) -> Stats {
+    pub fn sample(&mut self, disks: bool, disk_activity: bool, processor: bool) -> Stats {
         let (idle, total) = cpu_times();
         let (di, dt) = (idle.saturating_sub(self.cpu.0), total.saturating_sub(self.cpu.1));
         let first = self.cpu.1 == 0;
@@ -87,7 +172,21 @@ impl Sampler {
         } else {
             self.drives.clear();
         }
-        Stats { cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 }, mem_used: m.ullTotalPhys - m.ullAvailPhys, mem_total: m.ullTotalPhys, disks: list, down, up }
+        let mut stats = Stats {
+            cpu: if first || dt == 0 { 0.0 } else { 1.0 - di as f32 / dt as f32 },
+            mem_used: m.ullTotalPhys - m.ullAvailPhys,
+            mem_total: m.ullTotalPhys,
+            disks: list,
+            down,
+            up,
+            ..Default::default()
+        };
+        if processor {
+            self.counters.get_or_insert_with(Counters::open).sample(&mut stats);
+        } else {
+            self.counters = None;
+        }
+        stats
     }
 
     /// Partitions of one drive share its activity, as in Task Manager.
@@ -236,6 +335,13 @@ pub fn disks() -> Vec<Disk> {
 mod tests {
     use super::*;
     #[test]
+    fn thermal_zones_use_tenths_of_kelvin() {
+        assert!((zone_celsius(3402.0).unwrap() - 67.05).abs() < 0.001);
+        for bad in [0.0, 340.0, 65535.0, f64::NAN] {
+            assert_eq!(zone_celsius(bad), None);
+        }
+    }
+    #[test]
     fn activity_is_the_time_not_idle() {
         assert_eq!(busy((0, 0), (75, 100)), 0.25);
         assert_eq!(busy((50, 100), (50, 200)), 1.0);
@@ -261,7 +367,8 @@ mod tests {
     fn sample_skips_disks_and_clears_drive_history_when_unused() {
         let mut s = Sampler::default();
         s.drives.insert(0, (10, 20));
-        let out = s.sample(false, false);
+        let out = s.sample(false, false, false);
+        assert!(s.counters.is_none() && out.mhz.is_none() && out.zone.is_none());
         assert!(out.disks.is_empty());
         assert!(s.drives.is_empty());
     }

@@ -507,7 +507,7 @@ impl App {
                 Tick::Stats,
                 if self.st.cpu.len() < 2 {
                     250
-                } else if widget.is_some() {
+                } else if widget.is_some() || bar && self.st.cfg.bar.order.iter().any(|i| matches!(i, Island::Cpu | Island::Network)) {
                     1000
                 } else {
                     2000
@@ -573,6 +573,7 @@ impl App {
                 let bar = self.visible && !self.game && self.screens.iter().any(|s| s.side == Side::Here);
                 let disk_bar = bar && self.st.cfg.bar.order.contains(&Island::Disk);
                 let ask = StatsAsk {
+                    processor: widget == Some(Island::Cpu) || bar && self.st.cfg.bar.order.contains(&Island::Cpu),
                     disks: widget == Some(Island::Disk) || disk_bar,
                     disk_activity: widget == Some(Island::Disk) || disk_bar && self.st.cfg.bar.disk == DiskShows::Activity,
                     top: match widget {

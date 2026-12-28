@@ -26,6 +26,11 @@ Hover over a player on the bar to play, pause or skip tracks from its window pre
 player offers to Windows when it can match the app to a single media session. Turn off *Settings → Home panel → Music*
 to hide these controls.
 
+**Processor and Network** are separate switches under *Settings → Bar → Islands*. They refresh once a second while visible.
+Processor shows load and, when Windows provides them, actual frequency and the hottest reported thermal zone.
+A name like `THM0` identifies a system thermal zone, which can cover more than the CPU. Network shows the download
+and upload rates of the interface Windows uses to reach the internet.
+
 **It answers to the touch.** Icons give way when pressed and hop when they open something, until its window is there. Buttons
 light up from the point of the click, islands rise to meet the pointer. There is a calm style without the bounces, and
 three speeds.
@@ -149,7 +154,7 @@ Release build, Ryzen 7 9800X3D, Radeon RX 7900 XTX, Windows 11 build 26300, Dece
 | The guard process | under 1 MB |
 
 The interface sleeps between events, and the compositor moves things at the refresh rate of each screen without it. Processor
-time at rest comes from reading the load for the islands every two seconds, and from the sound wave while music plays.
+time at rest comes from sampling visible islands and from the sound wave while music plays.
 
 ## Privacy
 
