@@ -3,12 +3,14 @@ on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  # Only superseded pull request checks can be cancelled during a run.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -38,7 +40,53 @@ jobs:
       - run: rustup update stable --no-self-update && rustup default stable
       - run: cargo build --release --locked -p smooth-shell
       - run: target\release\smooth.exe --version
+      - name: Record the Windows build checksum
+        working-directory: target/release
+        run: |
+          $hash = (Get-FileHash smooth.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  smooth.exe" | Set-Content SHA256SUMS.txt -Encoding ascii
       - uses: actions/upload-artifact@v4
         with:
           name: smooth-x64
-          path: target/release/smooth.exe
+          path: |
+            target/release/smooth.exe
+            target/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: [check, release]
+    runs-on: ubuntu-latest
+    concurrency: windows-latest-release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: smooth-x64
+      - run: sha256sum --check --strict SHA256SUMS.txt
+      - name: Publish the latest Windows x64 build
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: windows-latest
+        run: |
+          set -euo pipefail
+          # A newer push may have finished building before this one.
+          head=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+          if [[ "$head" != "$GITHUB_SHA" ]]; then
+            echo "main has moved on. Keeping the newer build."
+            exit 0
+          fi
+          title="Smooth for Windows x64 (${GITHUB_SHA:0:7})"
+          notes="Built from [$GITHUB_SHA]($GITHUB_SERVER_URL/$GH_REPO/commit/$GITHUB_SHA). Download smooth.exe for Windows 11 x64."
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" smooth.exe SHA256SUMS.txt --clobber
+            current=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+            if [[ "$current" != "$GITHUB_SHA" ]]; then
+              gh api --method PATCH "repos/$GH_REPO/git/refs/tags/$TAG" -f sha="$GITHUB_SHA" --silent
+            fi
+            gh release edit "$TAG" --title "$title" --notes "$notes" --latest
+          else
+            gh release create "$TAG" smooth.exe SHA256SUMS.txt --target "$GITHUB_SHA" --title "$title" --notes "$notes" --latest
+          fi
