@@ -118,6 +118,70 @@ impl Frame {
     }
 }
 
+pub const PULSE: [f32; 11] = [0.5, 0.5, 0.64, 0.38, 1.0, 0.0, 0.5, 0.5, 0.64, 0.5, 0.5];
+const BEAT: [(f32, f32); 5] = [(0.0, 0.0), (0.11, 1.0), (0.24, 0.82), (0.55, 0.32), (1.0, 0.0)];
+
+/// Move the vertices instead of scaling the stroke, so the resting line stays sharp.
+pub struct Pulse {
+    pub visual: ShapeVisual,
+    brush: CompositionColorBrush,
+    amplitude: CompositionPropertySet,
+    checked: Option<i64>,
+}
+
+impl Pulse {
+    pub fn new(gfx: &Gfx, r: Rect, color: Color) -> Result<Self> {
+        let c = &gfx.compositor;
+        let visual = c.CreateShapeVisual()?;
+        visual.SetSize(v2(r.w, r.h))?;
+        let brush = c.CreateColorBrushWithColor(ui_color(color))?;
+        let amplitude = c.CreatePropertySet()?;
+        amplitude.InsertScalar(h!("beat"), 0.0)?;
+        let k = r.w / 24.0;
+        let point = |i: usize| -> Result<ExpressionAnimation> {
+            let x = k + (r.w - 2.0 * k) * i as f32 / (PULSE.len() - 1) as f32;
+            let dy = (PULSE[i] - 0.5) * (r.h - 2.0 * k);
+            let expr = format!("Vector2({x}, {} - ({dy}) * p.beat)", r.h / 2.0);
+            let a = c.CreateExpressionAnimationWithExpression(&HSTRING::from(expr))?;
+            a.SetReferenceParameter(h!("p"), &amplitude)?;
+            Ok(a)
+        };
+        let mut start = point(0)?;
+        for i in 1..PULSE.len() {
+            let end = point(i)?;
+            let line = c.CreateLineGeometry()?;
+            line.StartAnimation(h!("Start"), &start)?;
+            line.StartAnimation(h!("End"), &end)?;
+            let stroke = c.CreateSpriteShapeWithGeometry(&line)?;
+            stroke.SetStrokeBrush(&brush)?;
+            stroke.SetStrokeThickness(1.55 * k)?;
+            stroke.SetStrokeStartCap(CompositionStrokeCap::Round)?;
+            stroke.SetStrokeEndCap(CompositionStrokeCap::Round)?;
+            visual.Shapes()?.Append(&stroke)?;
+            start = end;
+        }
+        Ok(Self { visual, brush, amplitude, checked: None })
+    }
+
+    pub fn update(&mut self, r: Rect, color: Color, checked: i64, reduced: bool) -> Result<()> {
+        self.visual.SetOffset(v3(r.x, r.y))?;
+        self.brush.SetColor(ui_color(color))?;
+        if self.checked.replace(checked) == Some(checked) {
+            return Ok(());
+        }
+        if reduced {
+            self.amplitude.StopAnimation(h!("beat"))?;
+            return self.amplitude.InsertScalar(h!("beat"), 0.0);
+        }
+        let beat = self.visual.Compositor()?.CreateScalarKeyFrameAnimation()?;
+        for (time, height) in BEAT {
+            beat.InsertKeyFrame(time, height)?;
+        }
+        beat.SetDuration(span(Duration::from_millis(1350)))?;
+        self.amplitude.StartAnimation(h!("beat"), &beat)
+    }
+}
+
 /// Bars that dance to the music.
 pub struct Wave {
     pub visual: ShapeVisual,

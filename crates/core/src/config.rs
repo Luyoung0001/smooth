@@ -49,7 +49,7 @@ choice!(
     /// What the disk island tells: the space that is left, or how busy the drive is.
     DiskShows { Free, Activity }
 );
-choice!(Glass { Live, Wallpaper, Solid });
+choice!(Glass { Live, Wallpaper, Solid, Liquid });
 choice!(Theme { Dark, Light, Auto });
 choice!(MotionStyle { Springy, Calm });
 choice!(MotionSpeed { Normal, Relaxed, Snappy });
@@ -499,6 +499,15 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn liquid_is_opt_in() {
+        assert_eq!(Config::parse("").look.glass, Glass::Live);
+        for (name, mode) in [("solid", Glass::Solid), ("wallpaper", Glass::Wallpaper), ("live", Glass::Live), ("liquid", Glass::Liquid)] {
+            let cfg = Config::parse(&format!("[look]\nglass = \"{name}\""));
+            assert_eq!(cfg.look.glass, mode);
+            assert_eq!(Config::parse(&toml::to_string_pretty(&cfg).unwrap()), cfg);
+        }
+    }
     #[test]
     fn middle_click_keeps_the_old_default_and_remembers_the_choice() {
         let mut c = Config::parse("[bar]\nmagnify = false");

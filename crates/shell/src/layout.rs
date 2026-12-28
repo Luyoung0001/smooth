@@ -76,6 +76,16 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     placed.into_iter().map(place).collect()
 }
 
+/// A thin plate follows the row, leaving the separate desktop button in its corner.
+pub fn plate(row: &[(Island, Rect)], edge: Edge, screen: Ctx) -> Option<Rect> {
+    let mut items = row.iter().filter(|(i, _)| *i != Island::ShowDesktop);
+    let left = items.next()?.1.x;
+    let right = items.next_back()?.1.right();
+    let height = bar::PILL_H + 8.0;
+    let y = if edge == Edge::Top { MARGIN - 4.0 } else { screen.h - MARGIN + 4.0 - height };
+    Some(rect(left - 5.0, y, right - left + 10.0, height))
+}
+
 /// Keep the whole row clear, even when a notification makes the pill taller.
 pub fn popover(st: &State, ctx: Ctx, from: Rect, size: (f32, f32)) -> Rect {
     let gap = if st.cfg.bar.magnify { 16.0 } else { 10.0 };
@@ -118,6 +128,27 @@ mod tests {
     fn shared() -> Shared {
         Gfx::fonts().unwrap()
     }
+    #[test]
+    fn network_has_one_compact_column_and_keeps_its_width() {
+        let sh = shared();
+        let (ctx, mut st) = screen(1920.0, 1080.0);
+        let size = bar::size(&st, &sh, ctx, Island::Network);
+        assert!(size.0 < 108.0 && size.1 == bar::H);
+        for (d, u) in [(1024., 1024. * 1024.), (58_000_000., 932_000.), (987_000_000., 0.)] {
+            (st.stats.down, st.stats.up) = (d, u);
+            assert_eq!(size, bar::size(&st, &sh, ctx, Island::Network));
+        }
+    }
+
+    #[test]
+    fn plate_tracks_the_row_on_both_edges() {
+        let (ctx, _) = screen(1920., 1080.);
+        let row = [(Island::Ai, rect(400., 0., 90., 40.)), (Island::Pill, rect(498., 0., 142., 46.)), (Island::ShowDesktop, rect(1872., 0., 40., 40.))];
+        assert_eq!(plate(&row, Edge::Top, ctx), Some(rect(395., 4., 250., 54.)));
+        assert_eq!(plate(&row, Edge::Bottom, ctx), Some(rect(395., 1022., 250., 54.)));
+        assert_eq!(plate(&row[..1], Edge::Bottom, ctx), None);
+    }
+
     #[test]
     fn tray_only_takes_space_for_visible_pins() {
         let sh = shared();

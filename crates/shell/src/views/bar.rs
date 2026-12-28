@@ -413,12 +413,15 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
             }
         }
         Island::Network => {
-            for (glyph, v) in [('↓', st.stats.down), ('↑', st.stats.up)] {
-                f.text(&glyph.to_string(), 13.0, 600, c.accent);
-                f.gap(4.0);
-                f.sized(&speed(v), "88.8 MB/s", 12.5, 400, c.text);
-                f.gap(if glyph == '↓' { 8.0 } else { 0.0 });
-            }
+            let rates = [speed(st.stats.down), speed(st.stats.up)];
+            let width = rates.iter().map(String::as_str).chain(["88.8 MB/s"]).map(|s| f.sh.measure(s, 11.5, 500, None).0).fold(0.0, f32::max).ceil();
+            f.add(15.0 + width, |ui, r| {
+                for ((arrow, dy), rate) in [('↓', -7.5), ('↑', 7.5)].into_iter().zip(rates) {
+                    let mut row = r.center(r.w, 16.0).offset(0.0, dy);
+                    ui.center(&arrow.to_string(), row.cut_left(14.0), 12.0, 600, c.accent);
+                    ui.right(&rate, row, 11.5, 500, c.text);
+                }
+            });
         }
         Island::Ai => {
             let mut any = false;
@@ -450,7 +453,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
                 if let Some(check) = codex_check(st, p) {
                     f.gap(5.0);
                     f.add(24.0, |ui, r| {
-                        ui.out.sprites.push(Sprite { key: "codex-pulse".into(), r: r.center(24.0, 15.0), draw: Drawn::Heartbeat(c.good, check.checked), magnify: false });
+                        ui.out.pulse = Some((r.center(24.0, 16.0), c.good, check.checked));
                     });
                 }
             }

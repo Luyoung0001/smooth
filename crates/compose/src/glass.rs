@@ -32,9 +32,69 @@ pub fn span(d: Duration) -> TimeSpan {
 pub enum Backdrop {
     /// What is behind the window, blurred live by the compositor.
     Live,
+    /// Live backdrop with a shared, stretchable edge reflection.
+    Liquid(CompositionNineGridBrush),
     /// The wallpaper, blurred once. Placed at the origin of the overlay.
     Wallpaper(CompositionBrush),
     Solid,
+}
+
+pub const BASE_OPACITY: f32 = 0.42;
+pub const EDGE_OPACITY: f32 = 0.78;
+pub const LIQUID_SHADOW: f32 = 0.55;
+
+impl Backdrop {
+    /// Built only on opting in, once per screen rather than once per island.
+    pub fn liquid(gfx: &Rc<Gfx>, scale: f32) -> Result<Self> {
+        let inset = (20.0 * scale).round();
+        let n = 2 * inset as u32 + 2;
+        let pixels = reflection(n, n, inset, scale);
+        let layer = gfx.layer()?;
+        layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &pixels))?;
+        layer.stretch()?;
+        let brush = gfx.compositor.CreateNineGridBrush()?;
+        brush.SetInsets(inset)?;
+        brush.SetSource(layer.brush())?;
+        Ok(Self::Liquid(brush))
+    }
+}
+
+/// Premultiplied BGRA. Trace a rounded edge with two opposing light sources.
+/// The narrow highlight and the darker band immediately inside it follow the surface normal.
+pub fn reflection(w: u32, h: u32, radius: f32, scale: f32) -> Vec<u8> {
+    let (cx, cy) = (w as f32 * 0.5, h as f32 * 0.5);
+    let mut out = vec![0; (w * h * 4) as usize];
+    for (i, pixel) in out.chunks_exact_mut(4).enumerate() {
+        let x = (i as u32 % w) as f32 + 0.5 - cx;
+        let y = (i as u32 / w) as f32 + 0.5 - cy;
+        let nx = (x.abs() - cx + radius).max(0.0) * x.signum();
+        let ny = (y.abs() - cy + radius).max(0.0) * y.signum();
+        let length = nx.hypot(ny);
+        let depth = (radius - length) / scale;
+        if !(0.0..9.0).contains(&depth) || length == 0.0 {
+            continue;
+        }
+        let light = -(0.64 * nx + 0.77 * ny) / length;
+        let shine = light.max(0.0).powi(4) + 0.72 * (-light).max(0.0).powi(5);
+        let glint = (0.16 + 0.82 * shine) * (-0.65 * depth * depth).exp();
+        let inner = (0.07 + 0.14 * shine) * (-0.28 * (depth - 2.4).powi(2)).exp();
+        let strength = glint - inner + 0.12 * shine * (-0.19 * (depth - 4.5).powi(2)).exp();
+        let a = (strength.abs().min(1.0) * 255.0).round() as u8;
+        pixel.copy_from_slice(&if strength > 0.0 { [a, a, a, a] } else { [0, 0, 0, a] });
+    }
+    out
+}
+
+/// The middle stays calm enough to read text on light and dark desktops.
+pub fn liquid_tint(p: &Palette) -> [(f32, Color); 4] {
+    let a = p.tint.0.a;
+    let top = if p.dark { 0.24 } else { 0.65 };
+    [
+        (0.0, p.tint.0.mix(Color::WHITE, top).alpha((a + 0.08).min(1.0))),
+        (0.32, p.tint.0.alpha((a - 0.05).max(0.45))),
+        (0.78, p.tint.1.alpha((a - 0.12).max(0.45))),
+        (1.0, p.tint.1.mix(Color::WHITE, top * 0.7).alpha(a)),
+    ]
 }
 
 pub struct GlassStyle {
@@ -48,6 +108,8 @@ impl GlassStyle {
         let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
+        // Let the common base show through the gaps between islands.
+        let strength = if matches!(backdrop, Backdrop::Liquid(_)) { strength * LIQUID_SHADOW } else { strength };
         let px = shadow_pixels(n, reach, corner, strength);
         let layer = gfx.layer()?;
         layer.paint(n as f32, n as f32, 1.0, |p| p.raw(n, n, &px))?;
@@ -92,6 +154,7 @@ pub struct Glass {
     props: CompositionPropertySet,
     backdrop: SpriteVisual,
     tint: SpriteVisual,
+    reflection: RefCell<Option<SpriteVisual>>,
     shadow: SpriteVisual,
     rim: ShapeVisual,
     /// Clipped to the shape; its origin is the overlay's origin.
@@ -170,6 +233,7 @@ impl Glass {
             props,
             backdrop,
             tint,
+            reflection: RefCell::new(None),
             shadow,
             rim,
             content,
@@ -204,7 +268,7 @@ impl Glass {
     pub fn style(&self, s: &GlassStyle, p: &Palette) -> Result<()> {
         let c = &self.gfx.compositor;
         match &s.backdrop {
-            Backdrop::Live => {
+            Backdrop::Live | Backdrop::Liquid(_) => {
                 if let Ok(behind) = c.CreateHostBackdropBrush() {
                     // Raw blur washes colours out; put some life back.
                     let src = CompositionEffectSourceParameter::Create(h!("behind"))?;
@@ -220,7 +284,7 @@ impl Glass {
             Backdrop::Solid => self.backdrop.SetBrush(&c.CreateColorBrushWithColor(ui_color(p.solid))?)?,
         }
         if let Some(f) = &*self.frost.borrow() {
-            let live = matches!(s.backdrop, Backdrop::Live);
+            let live = matches!(s.backdrop, Backdrop::Live | Backdrop::Liquid(_));
             if live {
                 let src = CompositionEffectSourceParameter::Create(h!("below"))?;
                 let brush = c.CreateEffectFactory(&Effect::blur(src.cast::<IGraphicsEffectSource>()?, s.shadow_reach * 0.6))?.CreateBrush()?;
@@ -243,8 +307,23 @@ impl Glass {
         let tint = c.CreateLinearGradientBrush()?;
         tint.SetStartPoint(Vector2 { X: 0.0, Y: 0.0 })?;
         tint.SetEndPoint(Vector2 { X: 0.0, Y: 1.0 })?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
-        tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        if let Some(old) = self.reflection.take() {
+            self.tint.Children()?.Remove(&old)?;
+        }
+        if let Backdrop::Liquid(edge) = &s.backdrop {
+            for (at, col) in liquid_tint(p) {
+                tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(at, ui_color(col))?)?;
+            }
+            let v = c.CreateSpriteVisual()?;
+            v.SetRelativeSizeAdjustment(Vector2 { X: 1.0, Y: 1.0 })?;
+            v.SetBrush(edge)?;
+            v.SetOpacity(if self.lifted.get() == 0.0 { EDGE_OPACITY } else { 1.0 })?;
+            self.tint.Children()?.InsertAtTop(&v)?;
+            self.reflection.replace(Some(v));
+        } else {
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(0.0, ui_color(p.tint.0))?)?;
+            tint.ColorStops()?.Append(&c.CreateColorGradientStopWithOffsetAndColor(1.0, ui_color(p.tint.1))?)?;
+        }
         self.tint.SetBrush(&tint)?;
 
         let rim = c.CreateLinearGradientBrush()?;
@@ -354,6 +433,10 @@ impl Glass {
     pub fn lift(&self, dy: f32, on: Option<Spring>) -> Result<()> {
         if self.lifted.replace(dy) == dy {
             return Ok(());
+        }
+        if let Some(edge) = &*self.reflection.borrow() {
+            let time = if on.is_some() { Duration::from_millis(180) } else { Duration::ZERO };
+            fade(edge, None, if dy == 0.0 { EDGE_OPACITY } else { 1.0 }, time, Duration::ZERO)?;
         }
         go(&self.root, h!("Offset.Y"), None, dy, on, Duration::ZERO)
     }
@@ -495,4 +578,23 @@ pub fn scale(v: &impl Interface, from: Option<f32>, to: f32, on: Option<Spring>,
 /// Quick start, long soft landing.
 pub fn ease(c: &Compositor) -> Result<CubicBezierEasingFunction> {
     c.CreateCubicBezierEasingFunction(Vector2 { X: 0.16, Y: 1.0 }, Vector2 { X: 0.3, Y: 1.0 })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn liquid_edges_leave_the_stretched_middle_clear() {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let r = (20.0_f32 * scale).round() as u32;
+            let n = 2 * r + 2;
+            let pixels = reflection(n, n, r as f32, scale);
+            let alpha = |x, y| pixels[((y * n + x) * 4 + 3) as usize];
+            assert_eq!(alpha(0, 0), 0);
+            assert_eq!(alpha(r, r), 0);
+            assert!(alpha(r, 0) > alpha(r, n - 1));
+            assert!(pixels.chunks_exact(4).all(|p| p[..3].iter().all(|&c| c <= p[3])));
+        }
+    }
 }

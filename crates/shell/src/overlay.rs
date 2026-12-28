@@ -6,6 +6,7 @@ use crate::surface::{px, Cx, Place, Surface};
 use crate::ui::{Ctx, Spot};
 use crate::views;
 use crate::win;
+use smooth_compose::glass::{fade, BASE_OPACITY};
 use smooth_compose::parts::{Frame, Lens};
 use smooth_compose::play::{Away, Carrier, Held, Touch};
 use smooth_compose::{Backdrop, Bitmap, Gfx, GlassStyle, Layer, Thumbs};
@@ -139,6 +140,7 @@ pub struct Overlay {
     _target: DesktopWindowTarget,
     /// The islands, and what opens above them.
     bars: ContainerVisual,
+    plate: Option<Box<smooth_compose::Glass>>,
     panels: ContainerVisual,
     touch: Touch,
     style: GlassStyle,
@@ -208,6 +210,7 @@ impl Overlay {
             gfx: gfx.clone(),
             _target: target,
             bars,
+            plate: None,
             panels,
             touch,
             style: GlassStyle::new(gfx, Backdrop::Solid, scale, Self::shadow(st))?,
@@ -269,9 +272,20 @@ impl Overlay {
                 self.wall = Some(l);
                 Backdrop::Wallpaper(brush)
             }
+            None if st.cfg.look.glass == smooth_core::config::Glass::Liquid => Backdrop::liquid(&self.gfx, self.scale)?,
             None => Backdrop::Live,
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
+        if matches!(self.style.backdrop, Backdrop::Liquid(_)) {
+            if self.plate.is_none() {
+                let plate = smooth_compose::Glass::new(&self.gfx, (self.m.w as f32, self.m.h as f32))?;
+                self.bars.Children()?.InsertAtBottom(&plate.root)?;
+                self.plate = Some(Box::new(plate));
+            }
+            self.plate.as_ref().unwrap().style(&self.style, &st.pal)?;
+        } else if let Some(plate) = self.plate.take() {
+            self.bars.Children()?.Remove(&plate.root)?;
+        }
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
         for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
             s.redo(&cx, &self.style)?;
@@ -331,6 +345,19 @@ impl Overlay {
                     r.x += dx;
                     *i == Island::Status || (r.x >= layout::MARGIN && r.right() <= self.ctx.w - layout::MARGIN)
                 });
+            }
+        }
+        if let Some(plate) = &self.plate {
+            if let Some(r) = layout::plate(&places, st.cfg.bar.edge, self.ctx) {
+                let shape = smooth_compose::Shape { rect: px(r, self.scale), radius: r.h * self.scale / 2.0 };
+                plate.move_to(shape, motion.follow().filter(|_| plate.visible()))?;
+                if !plate.visible() {
+                    plate.show()?;
+                    let opacity = if self.side == Side::Here { BASE_OPACITY } else { 0.0 };
+                    fade(&plate.root, None, opacity, Duration::ZERO, Duration::ZERO)?;
+                }
+            } else {
+                plate.hide()?;
             }
         }
         if self.alone {
@@ -762,6 +789,10 @@ impl Overlay {
             self.alone = alone;
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
+        if let Some(plate) = &self.plate {
+            let opacity = if side == Side::Here { BASE_OPACITY } else { 0.0 };
+            let _ = fade(&plate.root, None, opacity, motion.popover(), Duration::ZERO);
+        }
         if side == Side::Gone {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
             self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));

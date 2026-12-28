@@ -4,7 +4,7 @@ use crate::state::{Field, State, What};
 use crate::ui::{draw_sprite, Ctx, Drawn, Out, Spot, Sprite, Ui};
 use crate::views;
 use smooth_compose::glass::{fade, go, scale, zoom};
-use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Wave};
+use smooth_compose::parts::{glide, soft_edges, Caret, Frame, Lens, Marquee, Pulse, Wave};
 use smooth_compose::play;
 use smooth_compose::{Gfx, Glass, GlassStyle, Layer, Shape};
 use smooth_core::color::Color;
@@ -248,6 +248,7 @@ pub struct Page {
     focus: Option<Frame>,
     caret: Option<Caret>,
     wave: Option<(Rect, Color, Wave)>,
+    pulse: Option<Pulse>,
     marquee: Option<(Rect, String, Marquee)>,
     sprites: HashMap<String, Live>,
     /// On their way out: from where to take them, and when.
@@ -277,6 +278,7 @@ impl Page {
             focus: None,
             caret: None,
             wave: None,
+            pulse: None,
             marquee: None,
             sprites: HashMap::new(),
             gone: vec![],
@@ -380,6 +382,18 @@ impl Page {
                     self.drop_part(&f.visual);
                 }
             }
+        }
+        if let Some((r, color, checked)) = self.out.pulse {
+            // Rebuilding a surface between checks must not replay the last beat.
+            let stale = self.pulse.is_none() && smooth_platform::util::now() > checked + 1;
+            if self.pulse.is_none() {
+                let pulse = Pulse::new(cx.gfx, px(r, k), color)?;
+                kids.InsertAtTop(&pulse.visual)?;
+                self.pulse = Some(pulse);
+            }
+            self.pulse.as_mut().unwrap().update(px(r, k), color, checked, cx.motion.reduced || stale)?;
+        } else if let Some(pulse) = self.pulse.take() {
+            self.drop_part(&pulse.visual);
         }
         match self.out.wave {
             Some((r, c)) => {
@@ -491,7 +505,7 @@ impl Page {
                     }
                     if fresh {
                         // It stands on the edge of the screen; the mark turns around its middle.
-                        let ground = if matches!(s.draw, Drawn::Mark | Drawn::Heartbeat(..)) { r.h / 2.0 } else { self.ground(cx, r.h) };
+                        let ground = if s.draw == Drawn::Mark { r.h / 2.0 } else { self.ground(cx, r.h) };
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
@@ -503,12 +517,7 @@ impl Page {
                     if self.held.as_deref() != Some(&s.key) {
                         glide(holder, r.x, r.y, cx.motion.follow().filter(|_| !fresh))?;
                     }
-                    if let Drawn::Heartbeat(_, checked) = s.draw {
-                        let new = !matches!(live.sprite.draw, Drawn::Heartbeat(_, prev) if prev == checked);
-                        if !cx.motion.reduced && (new || fresh && checked == smooth_platform::util::now()) {
-                            play::heartbeat(&l.visual.cast()?)?;
-                        }
-                    } else if fresh && !first {
+                    if fresh && !first {
                         fade(holder, Some(0.0), 1.0, cx.motion.content_in(), Duration::ZERO)?;
                         scale(&l.visual, Some(0.35), 1.0, cx.motion.bounce(), Duration::ZERO)?;
                     }

@@ -3,10 +3,11 @@
 use crate::state::*;
 use crate::ui::*;
 use crate::{layout, views};
+use smooth_compose::glass::{liquid_tint, reflection, BASE_OPACITY, EDGE_OPACITY, LIQUID_SHADOW};
 use smooth_compose::{Bitmap, Gfx, Painter};
 use smooth_core::agents::{Agent, Phase};
 use smooth_core::color::{rgb, Color, Palette};
-use smooth_core::config::{Agents, Config, Island};
+use smooth_core::config::{Agents, Config, Glass, Island};
 use smooth_core::date::Date;
 use smooth_core::edit::TextBox;
 use smooth_core::feeds::{Sky, Town, Weather};
@@ -88,6 +89,14 @@ fn pick(st: &mut State, name: &str) -> Option<Vec<What>> {
     let island = |s: &str| Island::ALL.iter().copied().find(|i| format!("{i:?}").to_lowercase() == s);
     Some(vec![match name {
         "bar" => return Some(vec![]),
+        "liquid" => {
+            st.cfg.look.glass = Glass::Liquid;
+            st.cfg.bar.order = vec![Island::Network, Island::Cpu, Island::Memory, Island::Status, Island::Pill, Island::Apps, Island::Ai, Island::Disk];
+            st.cfg.ai.detail = smooth_core::config::Detail::Numbers;
+            let seen = st.accounts.iter().find(|p| p.id == "codex")?.seen;
+            st.codex_check = Some(CodexCheck { checked: os::util::now(), seen, from_wsl: true });
+            return Some(vec![]);
+        }
         "home" => What::Home,
         "month" => {
             st.month = true;
@@ -394,12 +403,25 @@ fn agent(title: &str, phase: Phase) -> Agent {
     Agent { id: title.into(), title: title.into(), project: "Notes".into(), run: String::new(), phase }
 }
 
+fn liquid(p: &mut Painter, st: &State, r: Rect, radius: f32, opacity: f32) {
+    let stops = liquid_tint(&st.pal).map(|(at, c)| (at, c.alpha(c.a * opacity)));
+    p.fill_gradient(r, radius, &stops, false);
+    let (w, h) = (r.w.round() as u32, r.h.round() as u32);
+    let edge = Bitmap::new(w, h, reflection(w, h, radius, 1.0));
+    p.image(&edge, r, radius, EDGE_OPACITY * opacity);
+}
+
 fn glass(p: &mut Painter, st: &State, r: Rect, radius: f32) {
+    let strength = if st.cfg.look.glass == Glass::Liquid { LIQUID_SHADOW } else { 1.0 };
     for i in (1..=14).rev() {
         let g = i as f32 * 1.6;
-        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(if st.pal.dark { 0.018 } else { 0.007 }));
+        p.fill(rect(r.x - g, r.y - g + 5.0, r.w + 2.0 * g, r.h + 2.0 * g), radius + g, Color::BLACK.alpha(strength * if st.pal.dark { 0.018 } else { 0.007 }));
     }
-    p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+    if st.cfg.look.glass == Glass::Liquid {
+        liquid(p, st, r, radius, 1.0);
+    } else {
+        p.fill_gradient(r, radius, &[(0.0, st.pal.tint.0), (1.0, st.pal.tint.1)], false);
+    }
     p.stroke(r, radius, 1.0, st.pal.rim);
 }
 
@@ -415,6 +437,9 @@ pub fn view(p: &mut Painter, st: &State, ctx: Ctx, w: &What, r: Rect) -> Out {
         }
         for s in &out.sprites {
             draw_sprite(p, &st.pal, &s.draw, s.r);
+        }
+        if let Some((r, c, _)) = out.pulse {
+            p.chart(r.inset(1.0, 1.0), &smooth_compose::parts::PULSE, 1.55, c, false);
         }
         if let Some((r, c)) = out.wave {
             for i in 0..5 {
@@ -468,6 +493,11 @@ fn paint(gfx: &Rc<Gfx>, st: &State, list: &[What], scale: f32) -> Result<(u32, u
         match list.first() {
             None => {
                 let all = layout::islands(st, sh, &mut ctx, None);
+                if st.cfg.look.glass == Glass::Liquid {
+                    if let Some(r) = layout::plate(&all, st.cfg.bar.edge, ctx) {
+                        liquid(p, st, r.offset(0.0, h - ctx.h), r.h / 2.0, BASE_OPACITY);
+                    }
+                }
                 for (i, r) in all {
                     let r = r.offset(0.0, h - ctx.h);
                     let what = What::Island(i);
